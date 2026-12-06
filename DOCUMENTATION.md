@@ -1,0 +1,608 @@
+# `chart` — Modular Rust Host: Teljes Rendszer-, Üzemeltetési és Fejlesztői Dokumentáció
+
+> Egy felhasználásfüggetlen, nagy teljesítményű, mikrokerneles asztali munkakeretrendszer (Rust + `egui_dock` + `WebView2` + folyamat-izolált Rust és Python pluginok + központi üzenetbusz).
+
+---
+
+## Tartalomjegyzék
+
+1. [Rendszerarchitektúra és Alapelvek](#1-rendszerarchitektúra-és-alapelvek)
+2. [Könyvtárstruktúra](#2-könyvtárstruktúra)
+3. [Folyamatmodell és Izoláció](#3-folyamatmodell-és-izoláció)
+4. [A Főalkalmazás Funkciói (UI és Rendszerpanelek)](#4-a-főalkalmazás-funkciói-ui-és-rendszerpanelek)
+5. [Üzemeltetés, Build és Diagnosztika](#5-üzemeltetés-build-és-diagnosztika)
+6. [Plugin Fejlesztői Útmutató — Rust / C-ABI](#6-plugin-fejlesztői-útmutató--rust--c-abi)
+7. [Plugin Fejlesztői Útmutató — Python](#7-plugin-fejlesztői-útmutató--python)
+8. [Közös Deklaratív UI-készlet (`UiNode` és `UiEvent`)](#8-közös-deklaratív-ui-készlet-uinode-és-uievent)
+9. [WebView2 Panelek Használata](#9-webview2-panelek-használata)
+10. [Hierarchikus Al-pluginok (Rust plugin → izolált Python al-plugin)](#10-hierarchikus-al-pluginok-rust-plugin--izolált-python-al-plugin)
+11. [Protokoll Referencia (`RunnerMessage` és `PythonIpcMessage`)](#11-protokoll-referencia-runnermessage-és-pythonipcmessage)
+
+---
+
+## 1. Rendszerarchitektúra és Alapelvek
+
+A `chart` egy **mikrokerneles** elvű hoszt alkalmazás: maga a főprogram (`host`) nem tartalmaz üzleti logikát, kizárólag az alábbi alapszolgáltatásokat nyújtja:
+
+* **Egységes, dockolható munkaterület** (`eframe` / `egui` + `egui_dock`): több panel elrendezése egyetlen ablakon belül.
+* **Központi Üzenetbusz (Message Bus)**: topic-alapú Publish/Subscribe adatcsere a modulok között, valós idejű forgalomstatisztikával.
+* **Folyamatfigyelő (Process Monitor)**: minden betöltött plugin és regisztrált alfolyamat CPU/RAM/állapot követése és leállítása.
+* **Hibrid Frontend**: a pluginok felületet építhetnek a beépített deklaratív UI-készlettel (`UiNode`), vagy beágyazhatnak teljes értékű **WebView2** (`wry`) ablakot.
+* **Szigorú folyamat-izoláció**: sem a Rust, sem a Python pluginok nem futnak a host memóriaterében, így egy plugin összeomlása vagy fagyása nem állítja le a főablakot.
+
+```mermaid
+flowchart TB
+    subgraph HOST["Host Process (host.exe)"]
+        UI["egui + egui_dock Workspace - Bus Graph, Processes, Bus, Logs, Plugins"]
+        WV["WebView2 Child Windows (wry)"]
+        BUS["Central Message Bus (Pub/Sub + Rate EMA)"]
+        PM["Process Registry (sysinfo metrics + Kill)"]
+        LOG["Non-blocking LogBridge (stdout + file + UI Logs)"]
+        WD["UI Watchdog & Panic Hook"]
+        UI <--> BUS
+        UI <--> PM
+        UI <--> WV
+        WD --> LOG
+    end
+
+    subgraph RUST_PROC["Isolated Rust Plugin Process (plugin_runner.exe)"]
+        RUNNER["Runner TCP Client & C-ABI Bridge"]
+        DLL["Native Plugin (.dll / .so) - plugin_init / plugin_shutdown"]
+        RUNNER <-->|"HostApi vtable (C-ABI)"| DLL
+    end
+
+    subgraph SUB_PY["Isolated Python Sub-plugin (Optional)"]
+        SUB["Sub-plugin Script - csak a Rust plugin sub_api-ját látja, HostApi-t NEM"]
+    end
+
+    subgraph PY_PROC["Isolated Python Plugin Process (python -u)"]
+        PY["Standalone Python Plugin (.py)"]
+    end
+
+    BUS <-->|"localhost TCP (JSON lines + base64 payload)"| RUNNER
+    PM -.->|"PID tracking & Kill"| RUST_PROC
+    DLL <-->|"Local sub_api (PyO3 vagy stdin/stdout)"| SUB
+    DLL -.->|"register_process(sub_pid)"| PM
+
+    BUS <-->|"stdin / stdout (JSON lines)"| PY
+    PM -.->|"PID tracking & Kill"| PY_PROC
+```
+
+---
+
+## 2. Könyvtárstruktúra
+
+A repository egyetlen Cargo workspace-ként szerveződik:
+
+```text
+chart/
+├── Cargo.toml                  # Workspace definíció (plugin_api, host, plugin_runner, examples/rust_plugin)
+├── README.md                   # Rövid áttekintő és gyorsindítás
+├── DOCUMENTATION.md            # Ez a teljes dokumentáció
+├── assets/
+│   └── icon.svg                # Alkalmazás ikon
+├── plugin_api/                 # Közös ABI + IPC protokoll + UI-kit típusok
+│   └── src/lib.rs              # HostApi, UiNode, UiEvent, PythonIpcMessage, RunnerMessage
+├── host/                       # Főalkalmazás (host.exe)
+│   ├── build.rs                # Windows erőforrás / build script
+│   └── src/
+│       ├── main.rs             # eframe app, egui_dock, menü, WebView2 életciklus, UI watchdog
+│       ├── bus.rs              # MessageBus, BusSnapshot, exponenciális sebesség-átlagolás
+│       ├── bus_graph.rs        # 3-oszlopos Bus Graph vizualizáció és barycenter rendezés
+│       ├── plugin_manager.rs   # Plugin felderítés, plugin_runner indítás, Python IPC híd
+│       ├── process_monitor.rs  # ProcessRegistry, sysinfo metrikák, Kill
+│       ├── ui_kit.rs           # Közös téma, komponensek és UiNode JSON renderelő
+│       └── logging.rs          # 3-irányú nem-blokkoló naplózás + Windows QuickEdit tiltás
+├── plugin_runner/              # Izolált futtató környezet Rust DLL-ekhez (plugin_runner.exe)
+│   └── src/main.rs             # TCP kliens, libloading, HostApi C-ABI híd
+└── examples/
+    ├── rust_plugin/            # Minta Rust cdylib plugin (WebView2 Demo Browser + bus)
+    └── py_plugin/              # Minta Python plugin (interaktív UiNode panel + periodikus bus publish)
+```
+
+---
+
+## 3. Folyamatmodell és Izoláció
+
+### 3.1 Rust plugin életciklusa (`plugin_runner.exe`)
+
+A Rust `.dll` / `.so` pluginokat **nem** közvetlenül a `host.exe` tölti be, hanem minden egyes Rust pluginhoz elindul egy külön `plugin_runner.exe` folyamat. Ennek három fő előnye van:
+1. **Crash-védelem:** Ha a DLL szegmentációs hibával vagy pánikkal elszáll, csak a saját `plugin_runner.exe` folyamata áll le.
+2. **Valódi erőforrás-mérés:** A `Processes` panel minden Rust plugint külön PID-del, külön CPU% és RAM értékkel mér.
+3. **Tiszta eltávolítás (`Unload`):** A DLL memóriafelszabadítása folyamatkilépéssel történik.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant UI as Host UI
+    participant PM as PluginManager (bg thread)
+    participant PR as plugin_runner.exe
+    participant DLL as Plugin (.dll/.so)
+
+    UI->>PM: load_rust_plugin(path)
+    PM->>PM: TcpListener::bind("127.0.0.1:0")
+    PM->>PR: spawn plugin_runner <port>
+    PR->>PM: TCP connect (10s timeout)
+    PM->>PR: RunnerMessage::Load { path }
+    PR->>DLL: libloading::Library::new(path)
+    PR->>DLL: plugin_init(&HostApi)
+    DLL-->>PR: return 0 (siker)
+    PR->>PM: RunnerMessage::Loaded { code: 0 } (10s timeout)
+    PM->>UI: LoadedPlugin regisztrálása + PID a Process Monitorba
+
+    Note over PM,DLL: Futás közben: BusEvent / Publish / RenderPanel / OpenWebview
+
+    UI->>PM: unload_plugin(path)
+    PM->>PM: Bus leiratkozás (unsubscribe_owner)
+    PM->>PR: RunnerMessage::Shutdown
+    PR->>DLL: plugin_shutdown() (ha exportálva van)
+    PR-->>PM: process exit
+    Note over PM: Ha 1500 ms után is él -> kill_process(pid)
+    PM->>UI: ClosePluginPanels { owner }
+```
+
+### 3.2 Python plugin életciklusa
+
+A Python pluginok külön OS processzként indulnak `python -u <script_path>` formában (pufferelés nélküli `stdin`/`stdout`).
+* A host induláskor automatikusan megkeresi az első működő Python értelmezőt (`python`, `py -3`, `python3`) egy valódi `print('probe_ok')` próbafuttatással, így kiszűri a Windows Store üres `python.exe` stubját (amely 9009-es kóddal azonnal kilép).
+* Két dedikált szál kezeli az I/O-t pluginonként: egy író szál továbbítja a feliratkozott `BusEvent`-eket a Python `stdin`-jére, egy olvasó szál pedig soronként feldolgozza a Python `stdout`-ról érkező JSON parancsokat (`PythonIpcMessage`).
+* Ha a Python folyamat magától kilép, a host automatikusan törli a betöltött listából, leiratkoztatja a buszról és bezárja minden megnyitott paneljét.
+
+---
+
+## 4. A Főalkalmazás Funkciói (UI és Rendszerpanelek)
+
+### 4.1 Dock rendszer és Ablakkezelés
+* **Alapértelmezett elrendezés:** Bal oldalon a `Bus Graph`, `Processes`, `Message Bus` és `Logs` fülek; jobb oldalon (62%-os aránynál kettéosztva) a `Plugins` panel.
+* **Átrendezés:** A fülek áthúzhatók, feloszthatók (`split`), és a natív `egui` panelek külön lebegő ablakba is kihúzhatók. (A `WebView2` panelek a főablak HWND gyermekablakai, ezért ezeknél `allowed_in_windows = false`, azaz a főablakon belül dokkolva maradnak.)
+* **Fókuszvédelem:** Amikor egy plugin a háttérből új panelt hoz létre (`ensure_tab`), a tab a fókuszált levélbe kerül a háttérben, de **soha nem váltja át** az éppen nézett aktív fület.
+* **Bezárt plugin-panelek megőrzése:** Ha a felhasználó bezár egy natív plugin-panelt (`PluginPanel`), az bekerül a `dismissed_panels` halmazba; a plugin továbbra is frissítheti a tartalmát, de a tab nem ugrik vissza magától. A felső **`Window`** menüből bármikor visszanyitható és fókuszálható.
+* **Alsó állapotsor:** Folyamatosan mutatja a betöltött pluginok számát, az aktív folyamatok számát és a busz naplózott üzeneteinek darabszámát.
+
+### 4.2 A 5 Beépített Rendszerpanel
+
+| Panel | Funkció | Technikai részletek (`host/src/`) |
+| :--- | :--- | :--- |
+| **Bus Graph** | Vizuális forgalmi térkép és adatsebesség-táblázat | [bus_graph.rs](host/src/bus_graph.rs) |
+| **Processes** | Valós idejű folyamatfigyelő és leállító | [process_monitor.rs](host/src/process_monitor.rs) |
+| **Message Bus** | Manuális üzenetküldő és legutóbbi üzenetek | [bus.rs](host/src/bus.rs), [main.rs](host/src/main.rs) |
+| **Plugins** | Plugin mappa tallózása, betöltés és eltávolítás | [plugin_manager.rs](host/src/plugin_manager.rs) |
+| **Logs** | Valós idejű, szűrhető, színezett diagnosztikai napló | [logging.rs](host/src/logging.rs) |
+
+#### Bus Graph (Adatforgalmi gráf)
+Három oszlopban jeleníti meg a busz topológiáját:
+
+```mermaid
+flowchart LR
+    subgraph P["PUBLISHERS (bal oszlop)"]
+        P1["py_plugin"]
+        P2["HostUI"]
+    end
+    subgraph T["TOPICS (középső oszlop)"]
+        T1["demo.topic"]
+        T2["ui.event.py_demo_panel"]
+        T3["browser.open"]
+    end
+    subgraph S["SUBSCRIBERS (jobb oszlop)"]
+        S1["py_plugin"]
+        S2["rust_plugin"]
+    end
+
+    P1 -->|"msg/s · B/s (kék / narancs >20KB/s)"| T1
+    P2 -->|"msg/s · B/s"| T2
+    P2 -->|"msg/s · B/s"| T3
+    T1 -.->|"feliratkozás"| S1
+    T2 -.->|"feliratkozás"| S1
+    T3 -.->|"feliratkozás"| S2
+```
+
+* **Sebességbecslés:** Exponenciális mozgóátlag (`RATE_TAU = 2.0` másodperc időállandóval), így ha egy plugin leállítja a küldést, a `msg/s` és `bytes/s` mutatók fokozatosan nullára csengenek le.
+* **Vizuális jelzések:** A küldő → topic görbe vastagsága logaritmikus a bájtsebességgel (`1.0–10.0 px`). `20 KB/s` (`HEAVY_BYTES_PER_SEC = 20_000.0`) felett a vonal narancssárgára (`ACCENT`) vált. A vonal fölé vitt egérnél részletes tooltip jelenik meg.
+* **Kereszteződés-minimalizálás (`order_columns`):** Amikor az összes kapcsolat száma ≤ `400` (`MAX_LINKS_FOR_ORDERING`), a megjelenítő `6` előre-hátra **barycenter-rendezési** kört futtat (`senders → topics → subscribers` és vissza), hogy a lehető legkevesebb vonal keresztezze egymást.
+* **Táblázat alul:** A `Traffic per topic` táblázat bájtsebesség szerint csökkenő sorrendben listázza az összes `(sender, topic)` párost.
+
+#### Processes (Folyamatfigyelő)
+* Külön háttérszál frissíti másodpercenként a `sysinfo` adatokat (így egy lassú OS-szintű folyamatlekérdezés sem akasztja meg a UI-t; `300 ms` feletti frissítésnél `WARN` napló születik).
+* Oszlopok: `PID`, `Name`, `Parent` (`System`, `Host`, vagy a regisztráló plugin neve), `CPU %`, `RAM (KB)`, `Status`, és `Kill` gomb (a `Host Kernel` saját folyamatánál tiltva).
+
+#### Message Bus
+* Lehetővé teszi tetszőleges `Topic` és `Payload` publikálását `HostUI` feladóként.
+* Az alatta lévő táblázat fordított időrendben mutatja a legutóbbi max `300` üzenetet.
+
+#### Plugins
+* Fix plugin mappa: `plugins/` közvetlenül a futó `host.exe` mellett (első induláskor automatikusan létrejön).
+* Támogatott fájltípusok: `.dll` (Windows), `.so` (Linux) és `.py` (Python).
+* A betöltött moduloknál látszik a PID és a feliratkozott topicok listája, valamint az **Unload** gomb.
+
+#### Logs
+* Legfeljebb `2000` sort tart a memóriában.
+* Szabad szavas keresőmező (`Filter…`), `Debug / trace` kapcsoló, **Open file** gomb (megnyitja a `logs\chart-host.log` fájlt az alapértelmezett szerkesztőben) és **Clear view**.
+
+---
+
+## 5. Üzemeltetés, Build és Diagnosztika
+
+### 5.1 Követelmények
+* **Rust toolchain** (`cargo`, `rustc`, edition 2021).
+* **Windows WebView2 Runtime** (Windows 10/11-en általában előtelepített; `WebView2Loader.dll` a `target/...` mappába kerül buildkor).
+* **Python 3** (csak Python pluginokhoz): `python`, `py -3` vagy `python3` legyen elérhető és működőképes.
+
+### 5.2 Build és telepítés
+
+```powershell
+# Teljes workspace fordítása (debug)
+cargo build --workspace
+
+# Teljes workspace fordítása (release - éles teljesítményhez ajánlott)
+cargo build --workspace --release
+
+# Unit tesztek futtatása
+cargo test --workspace
+```
+
+**Szükséges futásidejű fájlstruktúra** (a `target\debug\` vagy `target\release\` mappában):
+```text
+app_dir/
+├── host.exe              # Főalkalmazás
+├── plugin_runner.exe     # KÖTELEZŐ a host mellett (Rust DLL-ekhez)
+├── WebView2Loader.dll    # WebView2 betöltő (build automatikusan másolja)
+├── logs/
+│   └── chart-host.log    # Automatikusan létrejövő naplófájl
+└── plugins/              # Ide kerülnek a .dll / .so / .py pluginok
+    ├── rust_plugin.dll
+    └── plugin.py
+```
+
+Példa pluginok bemásolása debug build után:
+```powershell
+mkdir target\debug\plugins -Force
+copy target\debug\rust_plugin.dll target\debug\plugins\
+copy examples\py_plugin\plugin.py target\debug\plugins\
+.\target\debug\host.exe
+```
+
+### 5.3 Naplózás és `RUST_LOG`
+
+A naplózás (`host/src/logging.rs`) három célba ír egyszerre nem-blokkoló módon (`tracing_appender::non_blocking`):
+1. `logs\chart-host.log` (hozzáfűzve, törlés nélkül).
+2. `stdout` (terminálból indítva).
+3. A beépített **Logs** panel.
+
+> **Windows stabilitási védelem:** A host induláskor letiltja a konzolablak *QuickEdit* módját (`disable_console_quick_edit`), és az összes `stdout` írást háttérszálon végzi, hogy egy véletlen egérkijelölés a parancssorban soha ne tudja megfagyasztani a grafikus felületet.
+
+Részletesség szabályozása környezeti változóval (alapértelmezett: `info,host=debug`):
+```powershell
+# Alapértelmezett
+.\target\debug\host.exe
+
+# Maximális diagnosztika (minden trace esemény)
+$env:RUST_LOG="trace"; .\target\debug\host.exe
+
+# Csak a host debug, a WebView könyvtárak halkítása
+$env:RUST_LOG="debug,wry=warn,webview2=warn"; .\target\debug\host.exe
+```
+
+### 5.4 Watchdog és Pánik-kezelés
+* **UI Watchdog:** 2 másodpercenként ellenőrzi a `UI_FRAME_COUNTER` számlálót. Ha nem nő, kér egy repaintet és vár még 2 másodpercet; ≥ 4 másodperces elakadásnál `ERROR` bejegyzést ír (`Watchdog: UI THREAD STALLED`).
+* **Frame időmérés:** `> 150 ms` frame időnél `WARN` (`Slow UI frame`), `> 1000 ms` frame-ek közötti szünetnél `WARN` (`Frame gap`) kerül a logba.
+* **Pánik Hook:** Bármely szálon bekövetkező Rust pánik teljes `Backtrace`-szel bekerül a `chart-host.log` fájlba.
+
+### 5.5 Gyakori üzemeltetési hibák
+
+| Hiba / Tünet | Ok | Megoldás |
+| :--- | :--- | :--- |
+| `plugin_runner.exe not found` | Csak a `host` lett buildelve | Futtasd a `cargo build --workspace` parancsot, és tartsd a `plugin_runner.exe`-t a `host.exe` mellett. |
+| `No working Python interpreter found` | Nincs Python a PATH-ban, vagy a Microsoft Store stub aktív | Telepítsd a Python 3-at (`PATH`-ba véve), vagy kapcsold ki a Windows *App execution aliases* alatt a `python.exe` stubot. |
+| A `rust_plugin` böngészőfülét bezártam, hogy nyitom vissza? | A `Window` menü csak a `UiNode` alapú plugin paneleket listázza | A **Message Bus** panelen publikálj a `browser.open` topicra tetszőleges payloaddal (pl. `{"open": true}`). |
+| A WebView2 panel eltűnik húzás közben | Tudatos villódzásgátló | Lebegő ablakoknál és ablakmozgatás közben a gyermek WebView2 elrejtőzik, elengedéskor azonnal visszatér. |
+
+---
+
+## 6. Plugin Fejlesztői Útmutató — Rust / C-ABI
+
+A natív Rust (vagy bármilyen C-ABI-t beszélő nyelvű) plugin egy dinamikus könyvtár (`cdylib`), amely a `plugin_api::HostApi` struktúrán keresztül kommunikál a futtató környezettel.
+
+### 6.1 Projekt beállítás (`Cargo.toml`)
+
+```toml
+[package]
+name = "my_rust_plugin"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+plugin_api = { path = "../../plugin_api" }
+```
+
+### 6.2 Belépési és kilépési pontok
+
+* **`plugin_init(api: *const HostApi) -> i32`** *(kötelező)*: Betöltéskor hívódik meg. `0` = sikeres inicializálás; bármilyen más érték esetén a host hibának tekinti és leállítja a `plugin_runner` folyamatot.
+* **`plugin_shutdown()`** *(opcionális)*: `Unload` esetén hívódik meg közvetlenül a folyamat kilépése előtt, erőforrások/gyermekfolyamatok lezárására.
+
+### 6.3 A `HostApi` vtable mezői
+
+| Függvény | Szignatúra / Szerep |
+| :--- | :--- |
+| `publish` | `(ctx, sender, topic, payload_ptr, payload_len)` — Üzenet küldése a buszra (tetszőleges bájtsorozat). |
+| `subscribe` | `(ctx, topic, callback, user_data)` — Callback regisztrálása egy adott topicra. |
+| `register_process` | `(ctx, pid, name, parent_plugin)` — Saját alfolyamat regisztrálása a `Processes` panelbe. |
+| `unregister_process` | `(ctx, pid)` — Alfolyamat eltávolítása a figyelőből. |
+| `open_webview_panel` | `(ctx, panel_id, title, url_or_html, is_html)` — WebView2 panel nyitása URL-lel (`false`) vagy HTML-lel (`true`). |
+| `render_panel` | `(ctx, panel_id, title, ui_json)` — Natív `UiNode` panel létrehozása/frissítése JSON stringből. |
+| `close_panel` | `(ctx, panel_id)` — Adott `panel_id`-jú natív vagy WebView panel bezárása. |
+
+### 6.4 Minimális Rust plugin példa
+
+```rust
+use plugin_api::{ButtonVariant, HostApi, UiEvent, UiNode, ui_event_topic};
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::sync::atomic::{AtomicPtr, Ordering};
+
+static HOST_API: AtomicPtr<HostApi> = AtomicPtr::new(std::ptr::null_mut());
+
+extern "C" fn on_ui_event(
+    _user_data: *mut c_void,
+    _sender: *const c_char,
+    _topic: *const c_char,
+    payload: *const u8,
+    payload_len: usize,
+) {
+    let bytes = unsafe { std::slice::from_raw_parts(payload, payload_len) };
+    if let Ok(ev) = plugin_api::serde_json::from_slice::<UiEvent>(bytes) {
+        if ev.widget_id == "btn_ping" && ev.kind == "click" {
+            let api = unsafe { &*HOST_API.load(Ordering::SeqCst) };
+            let sender = CString::new("my_plugin").unwrap();
+            let topic = CString::new("demo.topic").unwrap();
+            let msg = br#"{"msg":"clicked"}"#;
+            (api.publish)(api.host_ctx, sender.as_ptr(), topic.as_ptr(), msg.as_ptr(), msg.len());
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn plugin_init(api: *const HostApi) -> i32 {
+    if api.is_null() {
+        return -1;
+    }
+    HOST_API.store(api as *mut HostApi, Ordering::SeqCst);
+    let host = &*api;
+
+    let panel_id = "my_rust_panel";
+    let ev_topic = CString::new(ui_event_topic(panel_id)).unwrap();
+    (host.subscribe)(host.host_ctx, ev_topic.as_ptr(), on_ui_event, std::ptr::null_mut());
+
+    let ui = UiNode::column(vec![
+        UiNode::heading("Rust Plugin Panel"),
+        UiNode::button("btn_ping", "Send Ping", ButtonVariant::Primary),
+    ]);
+    let ui_json = CString::new(plugin_api::serde_json::to_string(&ui).unwrap()).unwrap();
+    let pid_c = CString::new(panel_id).unwrap();
+    let title_c = CString::new("My Rust Panel").unwrap();
+    (host.render_panel)(host.host_ctx, pid_c.as_ptr(), title_c.as_ptr(), ui_json.as_ptr());
+
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn plugin_shutdown() {
+    // Alfolyamatok vagy háttérszálak leállítása
+}
+```
+
+> **Megjegyzés a visszahívásokhoz:** A `plugin_runner` az `on_bus_event` callback meghívása előtt lemásolja a feliratkozói listát, így a callback belsejéből biztonságosan hívható `publish` és `subscribe` deadlock nélkül.
+
+---
+
+## 7. Plugin Fejlesztői Útmutató — Python
+
+A Python plugin egy közönséges `.py` fájl a `plugins/` mappában. Nem igényel külső SDK csomagot: a standard `json`, `sys`, `threading` modulokkal működik `stdin`/`stdout`-on keresztül.
+
+* **Indítás:** `python -u <script.py>` (`-u` = unbuffered stdout/stderr).
+* **Kimenet (`stdout`):** Minden sor pontosan **egy** érvényes JSON objektum legyen (`\n` + `flush()`). Nem-JSON sorok figyelmeztetésként (`WARN`) naplózódnak.
+* **Bemenet (`stdin`):** A feliratkozott topicok üzenetei soronkénti JSON objektumként (`type: "bus_event"`) érkeznek.
+
+### 7.1 Teljes minimális Python sablon (interaktív UI + busz)
+
+```python
+import json
+import sys
+import threading
+import time
+
+PANEL_ID = "my_py_panel"
+EVENT_TOPIC = f"ui.event.{PANEL_ID}"
+
+def send(msg: dict):
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+
+def render(status_text: str):
+    send({
+        "type": "ui_render",
+        "panel_id": PANEL_ID,
+        "title": "Python Modul",
+        "root": {
+            "type": "column",
+            "children": [
+                {"type": "heading", "text": "Állapot"},
+                {"type": "label", "text": status_text},
+                {"type": "button", "id": "refresh_btn", "text": "Frissítés", "variant": "primary"},
+            ],
+        },
+    })
+
+def listen():
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        ev = json.loads(line)
+        if ev.get("type") != "bus_event":
+            continue
+        if ev.get("topic") == EVENT_TOPIC:
+            payload = ev.get("payload", {})
+            if payload.get("widget_id") == "refresh_btn" and payload.get("kind") == "click":
+                send({"type": "bus_publish", "topic": "demo.topic", "payload": {"manual": True}})
+        else:
+            render(f"Utolsó üzenet: {ev.get('sender')} -> {ev.get('payload')}")
+
+def main():
+    send({"type": "bus_subscribe", "topic": "demo.topic"})
+    send({"type": "bus_subscribe", "topic": EVENT_TOPIC})
+    render("Elindult")
+    threading.Thread(target=listen, daemon=True).start()
+    while True:
+        time.sleep(5)
+
+if __name__ == "__main__":
+    main()
+```
+
+---
+
+## 8. Közös Deklaratív UI-készlet (`UiNode` és `UiEvent`)
+
+Mind a Rust (`HostApi::render_panel`), mind a Python (`ui_render`) ugyanazt a `UiNode` JSON-fát küldi a hostnak, amely a saját `ui_kit.rs` komponenseivel rajzolja ki azt. Így minden modul megjelenése egységes.
+
+### 8.1 Elérhető `UiNode` elemek
+
+| `type` | Mezők | Leírás / Emittált `UiEvent` |
+| :--- | :--- | :--- |
+| `column` | `children: [UiNode]` | Függőleges elrendezés |
+| `row` | `children: [UiNode]` | Vízszintes, tördelődő elrendezés |
+| `card` | `title?: string`, `children: [UiNode]` | Keretezett kártya opcionális címmel |
+| `heading` | `text: string` | Szekciócím |
+| `label` | `text: string`, `style?: normal \| muted \| strong \| mono \| small` | Szöveg (túl hosszú szöveg `…`-tal vágódik, hoverre látszik a teljes) |
+| `badge` | `text: string`, `tone?: neutral \| accent \| success \| warning \| danger` | Színes jelvény |
+| `button` | `id: string`, `text: string`, `variant?: primary \| secondary \| danger \| ghost` | Esemény: `kind: "click"` |
+| `text_input` | `id: string`, `value?: string`, `hint?: string` | Esemény: `kind: "change"` (fókuszvesztés) / `"submit"` (Enter), `value: string` |
+| `checkbox` | `id: string`, `label: string`, `checked?: bool` | Esemény: `kind: "toggle"`, `value: bool` |
+| `select` | `id: string`, `options: [string]`, `selected?: string` | Esemény: `kind: "select"`, `value: string` |
+| `slider` | `id: string`, `min: f64`, `max: f64`, `value: f64` | Esemény: `kind: "change"`, `value: f64` (elengedéskor) |
+| `progress` | `value: f32 (0.0..=1.0)`, `text?: string` | Folyamatjelző sáv |
+| `key_value` | `items: [[key, value]]` | Kétoszlopos kulcs-érték lista |
+| `table` | `columns: [string]`, `rows: [[string]]` | Átméretezhető oszlopos táblázat |
+| `code` | `text: string` | Monospace szövegblokk |
+| `separator` | — | Vízszintes elválasztó vonal |
+| `spacer` | `size?: f32` | Üres térköz |
+
+### 8.2 Interakciós események (`UiEvent`)
+
+Minden felhasználói művelet a **`ui.event.<panel_id>`** topicra kerül publikálásra `HostUI` küldővel:
+
+```json
+{
+  "panel_id": "py_demo_panel",
+  "widget_id": "ping",
+  "kind": "click",
+  "value": null
+}
+```
+
+```mermaid
+sequenceDiagram
+    participant U as Felhasználó
+    participant H as Host UI (ui_kit.rs)
+    participant B as Message Bus
+    participant P as Plugin (Python / Rust)
+
+    U->>H: Kattintás / Szövegbevitel / Slider
+    H->>B: publish("HostUI", "ui.event.<panel_id>", UiEvent JSON)
+    B->>P: BusEvent { topic: "ui.event.<panel_id>", payload }
+    P->>P: Állapot frissítése
+    P->>H: ui_render / render_panel (új UiNode fa)
+    H->>U: Frissített panel kirajzolása
+```
+
+---
+
+## 9. WebView2 Panelek Használata
+
+Ha egy plugin gazdagabb, HTML/CSS/JS alapú felületet igényel (pl. interaktív pénzügyi chartok, térképek, külső webalkalmazások):
+
+* **Rustból:**
+  ```rust
+  (host.open_webview_panel)(host.host_ctx, id.as_ptr(), title.as_ptr(), html_or_url.as_ptr(), is_html);
+  ```
+* **Pythonból:**
+  ```json
+  {
+    "type": "open_webview",
+    "panel_id": "chart_view",
+    "title": "Chart",
+    "url_or_html": "https://example.com",
+    "is_html": false
+  }
+  ```
+
+**Technikai működés:**
+* A host a `wry::WebViewBuilder::new_as_child(frame)` hívással hozza létre a WebView2 ablakot a főablak gyermekeként.
+* Egy `panel_id`-hoz legfeljebb egy élő `WebView` példány jön létre; újranyitáskor/átrendezéskor megmarad az állapota, és csak a panel bezárásakor (`tab` bezárása vagy plugin `Unload`) szabadul fel.
+* A méret- és pozíciószinkronizálás `100 ms`-os debounce-szal fut, és szünetel egérgomb-lenyomás alatt (átméretezés/húzás közben), így sima marad a felület.
+
+---
+
+## 10. Hierarchikus Al-pluginok (Rust plugin → izolált Python al-plugin)
+
+A rendszer kulcsképessége, hogy egy **Rust plugin** domain-motorként működjön, és önmagán belül tetszőleges számú **Python al-plugint** futtasson úgy, hogy azok **kizárólag a Rust plugin saját API-ját** érjék el, a fő host rendszer `HostApi`-ját pedig soha.
+
+```mermaid
+flowchart LR
+    HOST["Host Process (Message Bus + Process Monitor)"]
+    RP["Rust Plugin / Execution Engine (kapja: *const HostApi)"]
+    SUB1["Python Al-plugin #1 (csak sub_api)"]
+    SUB2["Python Al-plugin #2 (csak sub_api)"]
+
+    HOST <-->|"HostApi (teljes jogkör)"| RP
+    RP <-->|"Szűrt sub_api (PyO3 vagy stdin/stdout)"| SUB1
+    RP <-->|"Szűrt sub_api (PyO3 vagy stdin/stdout)"| SUB2
+    RP -.->|"register_process(sub_pid, 'Strat-1', 'rust_plugin')"| HOST
+```
+
+### Megvalósítási minta (izolált worker processzként — külső fordítási függőség nélkül)
+
+1. A Rust plugin `std::process::Command`-dal elindítja a Python al-plugint (`python -u strategy.py`), saját `stdin`/`stdout` csővel.
+2. A Rust plugin **azonnal regisztrálja** az al-plugin PID-jét a hostnál:
+   ```rust
+   (host.register_process)(host.host_ctx, sub_pid, c_name.as_ptr(), c_parent.as_ptr());
+   ```
+   Így az al-plugin megjelenik a központi **Processes** táblában a Rust plugin nevével mint szülővel (`parent_plugin`), és a felhasználó onnan is leállíthatja.
+3. A Python al-plugin csak a Rust plugin által definiált korlátozott JSON/IPC üzeneteket (vagy `PyO3` modult) kapja meg; a `HostApi` pointer és a fő busz `publish`/`open_webview_panel` hívásai rejtve maradnak előtte. Minden műveletet a Rust plugin validál (pl. kockázati limitek ellenőrzése), mielőtt bármit továbbengedne a fő buszra.
+4. `plugin_shutdown()` esetén a Rust plugin leállítja a gyermek Python al-pluginokat és meghívja az `unregister_process`-t.
+
+---
+
+## 11. Protokoll Referencia (`RunnerMessage` és `PythonIpcMessage`)
+
+### 11.1 `PythonIpcMessage` (Python `stdin` / `stdout`, JSON sorok)
+
+| Irány | `type` | Mezők |
+| :--- | :--- | :--- |
+| Python → Host | `bus_publish` | `topic: string`, `payload: any (JSON)` |
+| Python → Host | `bus_subscribe` | `topic: string` |
+| Python → Host | `register_process` | `pid: u32`, `name: string` |
+| Python → Host | `unregister_process` | `pid: u32` |
+| Python → Host | `open_webview` | `panel_id: string`, `title: string`, `url_or_html: string`, `is_html: bool` |
+| Python → Host | `ui_render` | `panel_id: string`, `title: string`, `root: UiNode` |
+| Python → Host | `close_panel` | `panel_id: string` |
+| Python → Host | `ui_text` | `panel_id: string`, `text: string` *(legacy)* |
+| Host → Python | `bus_event` | `sender: string`, `topic: string`, `payload: any (JSON)` |
+
+### 11.2 `RunnerMessage` (Host ↔ `plugin_runner.exe` localhost TCP, JSON sorok)
+
+| Irány | `type` | Mezők |
+| :--- | :--- | :--- |
+| Host → Runner | `load` | `path: string` |
+| Host → Runner | `bus_event` | `sender: string`, `topic: string`, `payload: string (base64)` |
+| Host → Runner | `shutdown` | — |
+| Runner → Host | `loaded` | `code: i32` (`0` = siker) |
+| Runner → Host | `publish` | `topic: string`, `payload: string (base64)` |
+| Runner → Host | `subscribe` | `topic: string` |
+| Runner → Host | `register_process` | `pid: u32`, `name: string` |
+| Runner → Host | `unregister_process` | `pid: u32` |
+| Runner → Host | `open_webview` | `panel_id: string`, `title: string`, `url_or_html: string`, `is_html: bool` |
+| Runner → Host | `render_panel` | `panel_id: string`, `title: string`, `root: UiNode` |
+| Runner → Host | `close_panel` | `panel_id: string` |

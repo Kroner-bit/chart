@@ -2,6 +2,7 @@ mod bus;
 mod logging;
 mod plugin_manager;
 mod process_monitor;
+mod bus_graph;
 mod ui_kit;
 
 use bus::{BusEvent, MessageBus};
@@ -39,6 +40,7 @@ enum TabContent {
     MessageBus,
     PluginManager,
     Logs,
+    BusGraph,
     /// Native panel built by a plugin from the shared UI kit.
     PluginPanel { panel_id: String },
     WebView { panel_id: String, title: String },
@@ -51,6 +53,7 @@ impl TabContent {
             TabContent::MessageBus => "Message Bus",
             TabContent::PluginManager => "Plugins",
             TabContent::Logs => "Logs",
+            TabContent::BusGraph => "Bus Graph",
             _ => "",
         }
     }
@@ -150,6 +153,7 @@ impl HostApp {
         }
 
         let mut dock_state = DockState::new(vec![
+            PanelTab::new(TabContent::BusGraph),
             PanelTab::new(TabContent::ProcessMonitor),
             PanelTab::new(TabContent::MessageBus),
             PanelTab::new(TabContent::Logs),
@@ -556,6 +560,7 @@ impl HostApp {
                     ui.menu_button("Window", |ui| {
                         ui.set_min_width(200.0);
                         for content in [
+                            TabContent::BusGraph,
                             TabContent::ProcessMonitor,
                             TabContent::MessageBus,
                             TabContent::PluginManager,
@@ -673,6 +678,7 @@ impl<'a> TabViewer for AppTabViewer<'a> {
             TabContent::MessageBus => self.show_message_bus(ui),
             TabContent::PluginManager => self.show_plugin_manager(ui),
             TabContent::Logs => self.show_logs(ui),
+            TabContent::BusGraph => self.show_bus_graph(ui),
             TabContent::PluginPanel { panel_id } => self.show_plugin_panel(ui, panel_id),
             TabContent::WebView { panel_id, .. } => self.show_webview(ui, panel_id),
         });
@@ -836,6 +842,11 @@ impl<'a> AppTabViewer<'a> {
                 RowAction::None => {}
             }
         }
+    }
+
+    fn show_bus_graph(&mut self, ui: &mut egui::Ui) {
+        let snapshot = self.bus.snapshot();
+        bus_graph::show(ui, &snapshot);
     }
 
     fn show_message_bus(&mut self, ui: &mut egui::Ui) {

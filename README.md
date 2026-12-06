@@ -2,6 +2,8 @@
 
 # chart — Modular Rust Host
 
+> Részletes, diagramokkal ellátott rendszer-, üzemeltetési és plugin-fejlesztői dokumentáció: **[DOCUMENTATION.md](DOCUMENTATION.md)**
+
 Egy moduláris, plugin-alapú Rust alkalmazás. A fő program (`host`) egy egui/eframe
 ablak dockolt panelekkel, amelybe különálló modulok (pluginek) tölthetők be:
 Rust DLL-ek és Python szkriptek egyaránt.
