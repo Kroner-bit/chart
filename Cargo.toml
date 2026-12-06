@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = [
+    "plugin_api",
+    "host",
+    "examples/rust_plugin",
+    "plugin_runner",
+]
