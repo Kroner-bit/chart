@@ -1,7 +1,7 @@
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub struct BusEvent {
@@ -9,6 +9,13 @@ pub struct BusEvent {
     pub topic: String,
     pub payload: Vec<u8>,
 }
+
+/// Sender id used for messages emitted by the host UI itself.
+pub const HOST_SENDER: &str = "HostUI";
+
+/// Idle timeout after which `HostUI` edges are removed from the Bus Graph.
+/// Plugin edges stay until the plugin is unloaded.
+const HOST_EDGE_IDLE_TTL: Duration = Duration::from_secs(60);
 
 /// Time constant of the rate estimate, in seconds. A steady stream of N
 /// messages per second converges to a rate of N.
@@ -28,6 +35,7 @@ struct Edge {
     msg_rate: f64,
     byte_rate: f64,
     last: Instant,
+    last_sent: Instant,
 }
 
 impl Edge {
@@ -38,12 +46,13 @@ impl Edge {
             msg_rate: 0.0,
             byte_rate: 0.0,
             last: now,
+            last_sent: now,
         }
     }
 
     /// Lets the rate decay to `now`. Called before reading or updating.
     fn decay(&mut self, now: Instant) {
-        let dt = now.duration_since(self.last).as_secs_f64();
+        let dt = now.saturating_duration_since(self.last).as_secs_f64();
         let k = (-dt / RATE_TAU).exp();
         self.msg_rate *= k;
         self.byte_rate *= k;
@@ -116,8 +125,11 @@ impl MessageBus {
     }
 
     pub fn publish(&self, sender: String, topic: String, payload: Vec<u8>) {
+        self.publish_at(sender, topic, payload, Instant::now());
+    }
+
+    fn publish_at(&self, sender: String, topic: String, payload: Vec<u8>, now: Instant) {
         tracing::debug!(sender = %sender, topic = %topic, payload_len = payload.len(), "Bus: publish");
-        let now = Instant::now();
         let len = payload.len() as u64;
         {
             let mut edges = self.edges.lock().unwrap();
@@ -129,6 +141,7 @@ impl MessageBus {
             edge.bytes += len;
             edge.msg_rate += 1.0 / RATE_TAU;
             edge.byte_rate += len as f64 / RATE_TAU;
+            edge.last_sent = now;
         }
 
         let event = BusEvent {
@@ -144,11 +157,42 @@ impl MessageBus {
         }
     }
 
+    /// Returns every known topic (subscribed or recently active) with its
+    /// current subscriber count, sorted alphabetically.
+    pub fn known_topics(&self) -> Vec<(String, usize)> {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        {
+            let subs = self.subs.lock().unwrap();
+            for (topic, list) in subs.iter() {
+                if !list.is_empty() {
+                    counts.insert(topic.clone(), list.len());
+                }
+            }
+        }
+        {
+            let edges = self.edges.lock().unwrap();
+            for (_, topic) in edges.keys() {
+                counts.entry(topic.clone()).or_insert(0);
+            }
+        }
+        let mut list: Vec<(String, usize)> = counts.into_iter().collect();
+        list.sort_by(|a, b| a.0.cmp(&b.0));
+        list
+    }
+
     /// Current traffic and subscriptions, with rates decayed to now.
+    /// Idle `HostUI` edges older than [`HOST_EDGE_IDLE_TTL`] are pruned.
     pub fn snapshot(&self) -> BusSnapshot {
-        let now = Instant::now();
+        self.snapshot_at(Instant::now())
+    }
+
+    fn snapshot_at(&self, now: Instant) -> BusSnapshot {
         let edges = {
             let mut map = self.edges.lock().unwrap();
+            map.retain(|(sender, _), edge| {
+                sender != HOST_SENDER
+                    || now.saturating_duration_since(edge.last_sent) < HOST_EDGE_IDLE_TTL
+            });
             map.iter_mut()
                 .map(|((sender, topic), edge)| {
                     edge.decay(now);
@@ -174,5 +218,65 @@ impl MessageBus {
             edges,
             subscriptions,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_edges_expire_after_idle_ttl_while_plugin_edges_stay() {
+        let bus = MessageBus::new();
+        let t0 = Instant::now();
+
+        bus.publish_at(HOST_SENDER.to_string(), "browser.open".to_string(), b"{}".to_vec(), t0);
+        bus.publish_at("py_plugin".to_string(), "demo.topic".to_string(), b"{}".to_vec(), t0);
+
+        // Before 60s, both edges are present.
+        let snap_before = bus.snapshot_at(t0 + Duration::from_secs(59));
+        assert_eq!(snap_before.edges.len(), 2);
+
+        // At 60s, HostUI edge is removed, plugin edge remains.
+        let snap_after = bus.snapshot_at(t0 + Duration::from_secs(60));
+        assert_eq!(snap_after.edges.len(), 1);
+        assert_eq!(snap_after.edges[0].sender, "py_plugin");
+    }
+
+    #[test]
+    fn host_edge_timer_resets_on_new_publish() {
+        let bus = MessageBus::new();
+        let t0 = Instant::now();
+
+        bus.publish_at(HOST_SENDER.to_string(), "browser.open".to_string(), b"{}".to_vec(), t0);
+        // Publish again at +40s; snapshot at +80s (only 40s since last send) must keep it.
+        bus.publish_at(
+            HOST_SENDER.to_string(),
+            "browser.open".to_string(),
+            b"{}".to_vec(),
+            t0 + Duration::from_secs(40),
+        );
+        let snap_mid = bus.snapshot_at(t0 + Duration::from_secs(80));
+        assert_eq!(snap_mid.edges.len(), 1);
+
+        // At +100s (60s after second publish), it expires.
+        let snap_end = bus.snapshot_at(t0 + Duration::from_secs(100));
+        assert!(snap_end.edges.is_empty());
+    }
+
+    #[test]
+    fn known_topics_combines_subscriptions_and_edges() {
+        let bus = MessageBus::new();
+        let (tx, _rx) = unbounded();
+        bus.subscribe("rust_plugin".to_string(), "browser.open".to_string(), tx);
+        bus.publish("py_plugin".to_string(), "demo.topic".to_string(), b"{}".to_vec());
+
+        assert_eq!(
+            bus.known_topics(),
+            vec![
+                ("browser.open".to_string(), 1),
+                ("demo.topic".to_string(), 0),
+            ]
+        );
     }
 }

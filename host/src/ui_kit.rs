@@ -272,6 +272,27 @@ pub fn badge(ui: &mut Ui, text: &str, tone: Tone) -> Response {
         .response
 }
 
+/// Subtle bordered type chip with a small colour indicator square.
+pub fn type_chip(ui: &mut Ui, text: &str, accent: Color32) -> Response {
+    egui::Frame::none()
+        .fill(accent.gamma_multiply(0.14))
+        .stroke(Stroke::new(1.0_f32, accent.gamma_multiply(0.65)))
+        .rounding(RADIUS)
+        .inner_margin(Margin::symmetric(7.0, 2.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(5.0, 5.0), egui::Sense::hover());
+                ui.painter().rect_filled(dot, 0.0, accent);
+                ui.add(
+                    Label::new(RichText::new(text.to_uppercase()).size(10.5).strong().color(accent))
+                        .truncate(),
+                );
+            });
+        })
+        .response
+}
+
 /// Themed button. Hover/press feedback is preserved by adjusting the widget
 /// visuals instead of hard-coding a fill.
 pub fn button(ui: &mut Ui, text: &str, variant: ButtonVariant) -> Response {

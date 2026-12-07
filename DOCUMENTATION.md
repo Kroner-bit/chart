@@ -200,19 +200,26 @@ flowchart LR
 * **Vizuális jelzések:** A küldő → topic görbe vastagsága logaritmikus a bájtsebességgel (`1.0–10.0 px`). `20 KB/s` (`HEAVY_BYTES_PER_SEC = 20_000.0`) felett a vonal narancssárgára (`ACCENT`) vált. A vonal fölé vitt egérnél részletes tooltip jelenik meg.
 * **Kereszteződés-minimalizálás (`order_columns`):** Amikor az összes kapcsolat száma ≤ `400` (`MAX_LINKS_FOR_ORDERING`), a megjelenítő `6` előre-hátra **barycenter-rendezési** kört futtat (`senders → topics → subscribers` és vissza), hogy a lehető legkevesebb vonal keresztezze egymást.
 * **Táblázat alul:** A `Traffic per topic` táblázat bájtsebesség szerint csökkenő sorrendben listázza az összes `(sender, topic)` párost.
+* **Host-forgalom lejárata:** A `HostUI` feladó élei (a Message Bus panelről vagy a plugin-panelek eseményeiből származó forgalom) **60 másodperc** tétlenség után automatikusan eltűnnek a gráfról (`HOST_EDGE_IDLE_TTL`). A plugin-élek a plugin unloadjáig megmaradnak. Egy plugin unloadjakor a forgalmi előzményei is törlődnek.
 
 #### Processes (Folyamatfigyelő)
 * Külön háttérszál frissíti másodpercenként a `sysinfo` adatokat (így egy lassú OS-szintű folyamatlekérdezés sem akasztja meg a UI-t; `300 ms` feletti frissítésnél `WARN` napló születik).
-* Oszlopok: `PID`, `Name`, `Parent` (`System`, `Host`, vagy a regisztráló plugin neve), `CPU %`, `RAM (KB)`, `Status`, és `Kill` gomb (a `Host Kernel` saját folyamatánál tiltva).
+* Oszlopok: `PID`, `Name`, `Parent` (`System`, `Host`, vagy a regisztráló plugin neve), `CPU %`, `RAM (KB)`, `Status`, és akció-gomb.
+* **Akció:** a plugin-folyamatoknál (Python és Rust `plugin_runner.exe`) **Unload** (rendes leállítás: `plugin_shutdown`, feliratkozások törlése, panelek bezárása), minden más folyamatnál **Kill**. A `Host Kernel` saját sora akció nélkül jelenik meg.
+* Mivel minden Rust plugin külön folyamat, a CPU- és RAM-értékek a plugin saját értékei, nem a hosté.
 
 #### Message Bus
-* Lehetővé teszi tetszőleges `Topic` és `Payload` publikálását `HostUI` feladóként.
-* Az alatta lévő táblázat fordított időrendben mutatja a legutóbbi max `300` üzenetet.
+* **Publish kártya:** `Topic` mező (Enter-rel is küldhető) mellett legördülő lista az ismert topicokról (a feliratkozók számával, pl. `browser.open (1 sub)`), alatta gyorsválasztó gombok a 10 legfontosabb topicra.
+* **Payload:** élő formátum-jelvény (`JSON` / `Invalid JSON` / `Text`), `{}` gyorsbeillesztés, `Clear` gomb. Enter-rel azonnal elküldhető.
+* **Recent messages:** a legutóbbi max `300` üzenet fordított időrendben. Szűrhető topic szerint (legördülő) és szabad szóval (küldő, topic, payload). A topic kattintással a Publish mezőbe kerül; a **Use** gomb topicot és payloadot visszatölti szerkesztésre, a **Resend** azonnal újraküldi.
+* Minden küldés `HostUI` feladóként történik.
 
 #### Plugins
 * Fix plugin mappa: `plugins/` közvetlenül a futó `host.exe` mellett (első induláskor automatikusan létrejön).
 * Támogatott fájltípusok: `.dll` (Windows), `.so` (Linux) és `.py` (Python).
 * A betöltött moduloknál látszik a PID és a feliratkozott topicok listája, valamint az **Unload** gomb.
+* A Rust pluginek **háttérben** indulnak: a betöltés alatt az elérhető listában `Starting` jelzés látszik, a sikeres indítás után `Loaded`. A hiba üzenete a státuszsorban jelenik meg, és néhány másodperc után eltűnik.
+* A típusjelzés (`RUST` / `PYTHON`) egységes színes chip.
 
 #### Logs
 * Legfeljebb `2000` sort tart a memóriában.

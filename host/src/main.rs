@@ -5,7 +5,7 @@ mod process_monitor;
 mod bus_graph;
 mod ui_kit;
 
-use bus::{BusEvent, MessageBus};
+use bus::{BusEvent, MessageBus, HOST_SENDER};
 use crossbeam_channel::{unbounded, Receiver};
 use eframe::egui;
 use egui_dock::{DockArea, DockState, Node, NodeIndex, SurfaceIndex, TabIndex, TabViewer};
@@ -116,6 +116,8 @@ struct HostApp {
     available_plugins: Vec<PluginEntry>,
     bus_topic_input: String,
     bus_payload_input: String,
+    bus_filter_topic: String,
+    bus_filter_text: String,
     status_msg: String,
     /// Last status text seen, and when it appeared. Status messages expire.
     status_seen: String,
@@ -195,6 +197,8 @@ impl HostApp {
             available_plugins,
             bus_topic_input: "demo.topic".to_string(),
             bus_payload_input: "{\"hello\":\"world\"}".to_string(),
+            bus_filter_topic: String::new(),
+            bus_filter_text: String::new(),
             status_msg: String::new(),
             status_seen: String::new(),
             status_at: Instant::now(),
@@ -541,7 +545,7 @@ impl HostApp {
             tracing::debug!(panel_id = %ev.panel_id, widget = %ev.widget_id, kind = %ev.kind, "UI: plugin panel event");
             if let Ok(payload) = serde_json::to_vec(&ev) {
                 self.bus
-                    .publish("HostUI".to_string(), ui_event_topic(&ev.panel_id), payload);
+                    .publish(HOST_SENDER.to_string(), ui_event_topic(&ev.panel_id), payload);
             }
         }
     }
@@ -617,7 +621,7 @@ struct AppTabViewer<'a> {
     processes: &'a ProcessRegistry,
     bus: &'a MessageBus,
     plugin_manager: &'a mut PluginManager,
-    bus_logs: &'a [BusEvent],
+    bus_logs: &'a mut Vec<BusEvent>,
     plugin_panels: &'a HashMap<String, PluginPanel>,
     panel_states: &'a mut HashMap<String, PanelState>,
     ui_events: &'a mut Vec<UiEvent>,
@@ -625,6 +629,8 @@ struct AppTabViewer<'a> {
     available_plugins: &'a mut Vec<PluginEntry>,
     bus_topic_input: &'a mut String,
     bus_payload_input: &'a mut String,
+    bus_filter_topic: &'a mut String,
+    bus_filter_text: &'a mut String,
     status_msg: &'a mut String,
     log_lines: &'a mut Vec<String>,
     log_path: &'a PathBuf,
@@ -850,67 +856,300 @@ impl<'a> AppTabViewer<'a> {
     }
 
     fn show_message_bus(&mut self, ui: &mut egui::Ui) {
-        ui_kit::page_header(ui, "Message Bus", "Publish messages and watch traffic between plugins");
+        ui_kit::page_header(ui, "Message Bus", "Publish messages and inspect traffic between plugins");
 
+        // Collect all known topics (active subscriptions + bus traffic + recent logs).
+        let mut topic_subs: HashMap<String, usize> = self.bus.known_topics().into_iter().collect();
+        for ev in self.bus_logs.iter() {
+            topic_subs.entry(ev.topic.clone()).or_insert(0);
+        }
+        let mut all_topics: Vec<(String, usize)> = topic_subs.into_iter().collect();
+        // Put non-UI-event topics with active subscribers first, then alphabetical.
+        all_topics.sort_by(|a, b| {
+            let a_ui = a.0.starts_with(plugin_api::UI_EVENT_TOPIC_PREFIX);
+            let b_ui = b.0.starts_with(plugin_api::UI_EVENT_TOPIC_PREFIX);
+            a_ui.cmp(&b_ui)
+                .then_with(|| (b.1 > 0).cmp(&(a.1 > 0)))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+
+        let mut publish_now = false;
         ui_kit::card(ui, Some("Publish"), |ui| {
             ui_kit::text(ui, "Topic", TextStyle::Small);
-            ui.add(
-                egui::TextEdit::singleline(self.bus_topic_input)
-                    .margin(egui::Margin::symmetric(8.0, 5.0))
-                    .desired_width(ui.available_width()),
-            );
-            ui_kit::text(ui, "Payload (JSON or text)", TextStyle::Small);
-            ui.add(
+            ui.horizontal(|ui| {
+                let picker_w = 155.0;
+                let input_w = (ui.available_width() - picker_w - 8.0).max(120.0);
+                let topic_resp = ui.add(
+                    egui::TextEdit::singleline(self.bus_topic_input)
+                        .hint_text("e.g. demo.topic")
+                        .margin(egui::Margin::symmetric(8.0, 5.0))
+                        .desired_width(input_w),
+                );
+                if topic_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    publish_now = true;
+                }
+
+                egui::ComboBox::from_id_salt("bus_topic_picker")
+                    .width(picker_w)
+                    .selected_text("Pick topic…")
+                    .show_ui(ui, |ui| {
+                        if all_topics.is_empty() {
+                            ui_kit::text(ui, "No active topics yet", TextStyle::Muted);
+                        } else {
+                            for (topic, subs) in &all_topics {
+                                let label = if *subs > 0 {
+                                    format!("{topic}  ({subs} sub)")
+                                } else {
+                                    topic.clone()
+                                };
+                                if ui
+                                    .selectable_label(self.bus_topic_input == topic, label)
+                                    .clicked()
+                                {
+                                    *self.bus_topic_input = topic.clone();
+                                }
+                            }
+                        }
+                    });
+            });
+
+            // Quick-select chips for the most relevant topics.
+            if !all_topics.is_empty() {
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+                    for (topic, subs) in all_topics.iter().take(10) {
+                        let selected = self.bus_topic_input == topic;
+                        let border = if selected {
+                            color::ACCENT
+                        } else if *subs > 0 {
+                            color::INFO.gamma_multiply(0.7)
+                        } else {
+                            color::LINE
+                        };
+                        let fill = if selected {
+                            color::ACCENT.gamma_multiply(0.22)
+                        } else {
+                            color::BG
+                        };
+                        let text_color = if selected { color::ACCENT } else { color::FG };
+                        let chip_label = if *subs > 0 {
+                            format!("{topic} ({subs})")
+                        } else {
+                            topic.clone()
+                        };
+                        let btn = egui::Button::new(
+                            egui::RichText::new(chip_label).size(11.5).color(text_color),
+                        )
+                        .fill(fill)
+                        .stroke(egui::Stroke::new(1.0_f32, border))
+                        .rounding(0.0);
+                        if ui.add(btn).clicked() {
+                            *self.bus_topic_input = topic.clone();
+                        }
+                    }
+                });
+            }
+
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui_kit::text(ui, "Payload (JSON or text)", TextStyle::Small);
+                let trimmed = self.bus_payload_input.trim();
+                if !trimmed.is_empty() {
+                    if serde_json::from_str::<serde_json::Value>(trimmed).is_ok() {
+                        ui_kit::badge(ui, "JSON", Tone::Success);
+                    } else if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                        ui_kit::badge(ui, "Invalid JSON", Tone::Warning);
+                    } else {
+                        ui_kit::badge(ui, "Text", Tone::Neutral);
+                    }
+                }
+            });
+            let payload_resp = ui.add(
                 egui::TextEdit::singleline(self.bus_payload_input)
                     .font(egui::TextStyle::Monospace)
+                    .hint_text("{\"key\": \"value\"}")
                     .margin(egui::Margin::symmetric(8.0, 5.0))
                     .desired_width(ui.available_width()),
             );
-            ui.add_space(2.0);
-            if ui_kit::button(ui, "Publish", ButtonVariant::Primary).clicked() {
-                self.bus.publish(
-                    "HostUI".to_string(),
-                    self.bus_topic_input.clone(),
-                    self.bus_payload_input.as_bytes().to_vec(),
-                );
+            if payload_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                publish_now = true;
             }
+
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                if ui_kit::button(ui, "Publish", ButtonVariant::Primary).clicked() {
+                    publish_now = true;
+                }
+                if ui_kit::button(ui, "{}", ButtonVariant::Secondary)
+                    .on_hover_text("Insert empty JSON object")
+                    .clicked()
+                {
+                    *self.bus_payload_input = "{}".to_string();
+                }
+                if ui_kit::button(ui, "Clear", ButtonVariant::Ghost).clicked() {
+                    self.bus_payload_input.clear();
+                }
+            });
         });
 
-        ui.add_space(4.0);
-        let title = format!("Recent messages ({})", self.bus_logs.len());
-        ui_kit::card(ui, Some(&title), |ui| {
-            if self.bus_logs.is_empty() {
-                ui_kit::empty_state(ui, "No messages yet.");
-                return;
-            }
-            let logs = self.bus_logs;
-            let n = logs.len();
-            ui_kit::data_table(
-                ui,
-                "bus_table",
-                &[
-                    ("SENDER", Col::Initial(140.0)),
-                    ("TOPIC", Col::Initial(170.0)),
-                    ("PAYLOAD", Col::Fill),
-                ],
-                n,
-                |i, row| {
-                    let ev = &logs[n - 1 - i];
-                    row.col(|ui| {
-                        ui_kit::text(ui, ev.sender.clone(), TextStyle::Muted);
-                    });
-                    row.col(|ui| {
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&ev.topic).color(color::ACCENT))
-                                .truncate(),
-                        );
-                    });
-                    row.col(|ui| {
-                        ui_kit::text(ui, String::from_utf8_lossy(&ev.payload), TextStyle::Mono);
-                    });
-                },
+        if publish_now && !self.bus_topic_input.trim().is_empty() {
+            self.bus.publish(
+                HOST_SENDER.to_string(),
+                self.bus_topic_input.trim().to_string(),
+                self.bus_payload_input.as_bytes().to_vec(),
             );
-        });
+        }
+
+        ui.add_space(4.0);
+
+        let topic_needle = self.bus_filter_topic.as_str();
+        let text_needle = self.bus_filter_text.trim().to_lowercase();
+        let filtered_indices: Vec<usize> = self
+            .bus_logs
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, ev)| topic_needle.is_empty() || ev.topic == topic_needle)
+            .filter(|(_, ev)| {
+                if text_needle.is_empty() {
+                    return true;
+                }
+                ev.sender.to_lowercase().contains(&text_needle)
+                    || ev.topic.to_lowercase().contains(&text_needle)
+                    || String::from_utf8_lossy(&ev.payload)
+                        .to_lowercase()
+                        .contains(&text_needle)
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+
+        let title = if filtered_indices.len() == self.bus_logs.len() {
+            format!("Recent messages ({})", self.bus_logs.len())
+        } else {
+            format!(
+                "Recent messages ({}/{})",
+                filtered_indices.len(),
+                self.bus_logs.len()
+            )
+        };
+
+        let mut clear_logs = false;
+        let mut reuse_msg: Option<(String, String)> = None;
+        let mut resend_msg: Option<(String, Vec<u8>)> = None;
+
+        ui_kit::card_with_actions(
+            ui,
+            &title,
+            |ui| {
+                if ui_kit::button(ui, "Clear", ButtonVariant::Ghost).clicked() {
+                    clear_logs = true;
+                }
+                ui.add(
+                    egui::TextEdit::singleline(self.bus_filter_text)
+                        .hint_text("Filter…")
+                        .margin(egui::Margin::symmetric(6.0, 3.0))
+                        .desired_width(130.0),
+                );
+                let filter_label = if self.bus_filter_topic.is_empty() {
+                    "All topics".to_string()
+                } else {
+                    self.bus_filter_topic.clone()
+                };
+                egui::ComboBox::from_id_salt("bus_log_topic_filter")
+                    .width(150.0)
+                    .selected_text(filter_label)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            self.bus_filter_topic,
+                            String::new(),
+                            "All topics",
+                        );
+                        for (topic, _) in &all_topics {
+                            ui.selectable_value(
+                                self.bus_filter_topic,
+                                topic.clone(),
+                                topic.as_str(),
+                            );
+                        }
+                    });
+            },
+            |ui| {
+                if filtered_indices.is_empty() {
+                    let msg = if self.bus_logs.is_empty() {
+                        "No messages yet."
+                    } else {
+                        "No messages match the current filter."
+                    };
+                    ui_kit::empty_state(ui, msg);
+                    return;
+                }
+                let logs = &*self.bus_logs;
+                ui_kit::data_table(
+                    ui,
+                    "bus_table",
+                    &[
+                        ("SENDER", Col::Initial(120.0)),
+                        ("TOPIC", Col::Initial(160.0)),
+                        ("PAYLOAD", Col::Fill),
+                        ("", Col::Auto(110.0)),
+                    ],
+                    filtered_indices.len(),
+                    |i, row| {
+                        let ev = &logs[filtered_indices[i]];
+                        row.col(|ui| {
+                            ui_kit::text(ui, ev.sender.clone(), TextStyle::Muted);
+                        });
+                        row.col(|ui| {
+                            if ui
+                                .add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&ev.topic).color(color::ACCENT),
+                                    )
+                                    .sense(egui::Sense::click())
+                                    .truncate(),
+                                )
+                                .on_hover_text("Click to select topic")
+                                .clicked()
+                            {
+                                *self.bus_topic_input = ev.topic.clone();
+                            }
+                        });
+                        row.col(|ui| {
+                            ui_kit::text(ui, String::from_utf8_lossy(&ev.payload), TextStyle::Mono);
+                        });
+                        row.col(|ui| {
+                            if ui_kit::button(ui, "Use", ButtonVariant::Ghost)
+                                .on_hover_text("Copy topic and payload to Publish")
+                                .clicked()
+                            {
+                                reuse_msg = Some((
+                                    ev.topic.clone(),
+                                    String::from_utf8_lossy(&ev.payload).into_owned(),
+                                ));
+                            }
+                            if ui_kit::button(ui, "Resend", ButtonVariant::Secondary)
+                                .on_hover_text("Publish this message again")
+                                .clicked()
+                            {
+                                resend_msg = Some((ev.topic.clone(), ev.payload.clone()));
+                            }
+                        });
+                    },
+                );
+            },
+        );
+
+        if clear_logs {
+            self.bus_logs.clear();
+        }
+        if let Some((topic, payload)) = reuse_msg {
+            *self.bus_topic_input = topic;
+            *self.bus_payload_input = payload;
+        }
+        if let Some((topic, payload)) = resend_msg {
+            self.bus.publish(HOST_SENDER.to_string(), topic, payload);
+        }
     }
 
     fn show_plugin_manager(&mut self, ui: &mut egui::Ui) {
@@ -943,7 +1182,7 @@ impl<'a> AppTabViewer<'a> {
                     ui,
                     "available_table",
                     &[
-                        ("TYPE", Col::Auto(64.0)),
+                        ("TYPE", Col::Auto(82.0)),
                         ("NAME", Col::Initial(150.0)),
                         ("", Col::Fill),
                     ],
@@ -997,7 +1236,7 @@ impl<'a> AppTabViewer<'a> {
                 ui,
                 "loaded_table",
                 &[
-                    ("TYPE", Col::Auto(64.0)),
+                    ("TYPE", Col::Auto(82.0)),
                     ("NAME", Col::Initial(150.0)),
                     ("DETAILS", Col::Initial(160.0)),
                     ("", Col::Fill),
@@ -1153,9 +1392,9 @@ impl<'a> AppTabViewer<'a> {
 
 fn plugin_type_badge(ui: &mut egui::Ui, is_python: bool) {
     if is_python {
-        ui_kit::badge(ui, "Python", Tone::Accent);
+        ui_kit::type_chip(ui, "Python", color::INFO);
     } else {
-        ui_kit::badge(ui, "Rust", Tone::Warning);
+        ui_kit::type_chip(ui, "Rust", color::ACCENT);
     }
 }
 
@@ -1211,7 +1450,7 @@ impl eframe::App for HostApp {
             processes: &self.processes,
             bus: &self.bus,
             plugin_manager: &mut self.plugin_manager,
-            bus_logs: &self.bus_logs,
+            bus_logs: &mut self.bus_logs,
             plugin_panels: &self.plugin_panels,
             panel_states: &mut self.panel_states,
             ui_events: &mut ui_events,
@@ -1219,6 +1458,8 @@ impl eframe::App for HostApp {
             available_plugins: &mut self.available_plugins,
             bus_topic_input: &mut self.bus_topic_input,
             bus_payload_input: &mut self.bus_payload_input,
+            bus_filter_topic: &mut self.bus_filter_topic,
+            bus_filter_text: &mut self.bus_filter_text,
             status_msg: &mut self.status_msg,
             log_lines: &mut self.log_lines,
             log_path: &self.log_path,
