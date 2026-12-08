@@ -1,0 +1,171 @@
+use eframe::egui;
+use egui_dock::{DockState, Node, NodeIndex, SurfaceIndex};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Monotonic counter so every tab instance gets a unique, stable egui Id.
+/// egui_dock's default `TabViewer::id` derives the Id from the tab *title*,
+/// which collides (and errors) as soon as two tabs share a title.
+static NEXT_TAB_UID: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_tab_uid() -> u64 {
+    NEXT_TAB_UID.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum TabContent {
+    ProcessMonitor,
+    MessageBus,
+    PluginManager,
+    Logs,
+    BusGraph,
+    /// Native panel built by a plugin from the shared UI kit.
+    PluginPanel { panel_id: String },
+    WebView { panel_id: String, title: String },
+}
+
+impl TabContent {
+    pub(crate) fn system_title(&self) -> &'static str {
+        match self {
+            TabContent::ProcessMonitor => "Processes",
+            TabContent::MessageBus => "Message Bus",
+            TabContent::PluginManager => "Plugins",
+            TabContent::Logs => "Logs",
+            TabContent::BusGraph => "Bus Graph",
+            _ => "",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct PanelTab {
+    pub(crate) uid: u64,
+    pub(crate) content: TabContent,
+}
+
+impl PanelTab {
+    pub fn new(content: TabContent) -> Self {
+        Self {
+            uid: next_tab_uid(),
+            content,
+        }
+    }
+}
+
+/// A named dock layout, switched with its function key (F1-F4).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Workspace {
+    pub name: String,
+    pub key: egui::Key,
+    pub dock: DockState<PanelTab>,
+}
+
+/// Builds a layout: `left` tabs in the main leaf, `right` tabs in a leaf split
+/// off on the right (omitted when `right` is empty).
+pub fn workspace(name: &str, key: egui::Key, left: Vec<TabContent>, right: Vec<TabContent>) -> Workspace {
+    let mut dock = DockState::new(left.into_iter().map(PanelTab::new).collect());
+    if !right.is_empty() {
+        dock.main_surface_mut().split_right(
+            NodeIndex::root(),
+            0.6,
+            right.into_iter().map(PanelTab::new).collect(),
+        );
+    }
+    Workspace {
+        name: name.to_string(),
+        key,
+        dock,
+    }
+}
+
+/// Adds a tab to the focused leaf of the main surface (or the first leaf),
+/// leaving the active tab unchanged.
+///
+/// Fix: tree index traversal helyett node index keresés.
+/// A `dock.focused_leaf()` vagy `dock.main_surface()[n].is_leaf()` index-elés
+/// megoldja a crash-t, amit a traversal position indexelés okozott.
+pub fn add_tab(dock: &mut DockState<PanelTab>, content: TabContent) {
+    let tab = PanelTab::new(content);
+    let main = SurfaceIndex::main();
+    let target = match dock.focused_leaf() {
+        Some((s, n)) if s == main => Some(n),
+        _ => {
+            // Look up the first leaf by node index. The tree's storage order
+            // is not its traversal order, so a position from `iter()` is NOT
+            // a valid NodeIndex (indexing with it crashed on startup).
+            let tree = dock.main_surface();
+            (0..tree.len())
+                .map(NodeIndex)
+                .find(|&n| tree[n].is_leaf())
+        }
+    };
+    if let Some(n) = target {
+        if let Node::Leaf { tabs, .. } = &mut dock.main_surface_mut()[n] {
+            tabs.push(tab);
+            return;
+        }
+    }
+    // Empty layout: there is no view to steal focus from.
+    dock.main_surface_mut().push_to_first_leaf(tab);
+}
+
+pub fn default_workspaces() -> Vec<Workspace> {
+    vec![
+        workspace(
+            "Overview",
+            egui::Key::F1,
+            vec![
+                TabContent::BusGraph,
+                TabContent::ProcessMonitor,
+                TabContent::MessageBus,
+                TabContent::Logs,
+            ],
+            vec![TabContent::PluginManager],
+        ),
+        workspace(
+            "Plugins",
+            egui::Key::F2,
+            vec![TabContent::PluginManager],
+            vec![TabContent::ProcessMonitor, TabContent::Logs],
+        ),
+        workspace(
+            "Bus",
+            egui::Key::F3,
+            vec![TabContent::BusGraph],
+            vec![TabContent::MessageBus],
+        ),
+        workspace(
+            "Logs",
+            egui::Key::F4,
+            vec![TabContent::Logs],
+            vec![TabContent::ProcessMonitor],
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    #[test]
+    fn add_tab_works_without_a_focused_leaf() {
+        // A fresh layout has no focused leaf. add_tab used to index the tree
+        // with a traversal position, which panicked here.
+        let mut ws = default_workspaces();
+        let before: usize = ws.iter().map(|w| w.dock.iter_all_tabs().count()).sum();
+        add_tab(&mut ws[0].dock, TabContent::MessageBus);
+        let after: usize = ws.iter().map(|w| w.dock.iter_all_tabs().count()).sum();
+        assert_eq!(after, before + 1);
+    }
+
+    #[test]
+    fn add_tab_works_on_a_restored_layout() {
+        // The crash was seen after a restart: a restored layout also starts
+        // with no focused leaf.
+        let bytes = crate::kernel::layout::to_bytes(&default_workspaces(), 0).expect("serialise");
+        let (mut ws, _) = crate::kernel::layout::apply_bytes(default_workspaces(), &bytes);
+        let before: usize = ws.iter().map(|w| w.dock.iter_all_tabs().count()).sum();
+        add_tab(&mut ws[1].dock, TabContent::Logs);
+        let after: usize = ws.iter().map(|w| w.dock.iter_all_tabs().count()).sum();
+        assert_eq!(after, before + 1);
+    }
+}

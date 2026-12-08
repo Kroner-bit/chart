@@ -6,21 +6,21 @@
 //! The file is binary because egui stores empty rectangles as infinities,
 //! which JSON cannot represent.
 
-use crate::{PanelTab, Workspace};
+use super::dock::{PanelTab, Workspace};
 use egui_dock::DockState;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize)]
-struct SavedWorkspace {
-    name: String,
-    dock: DockState<PanelTab>,
+pub struct SavedWorkspace {
+    pub name: String,
+    pub dock: DockState<PanelTab>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct SavedLayout {
-    active: usize,
-    workspaces: Vec<SavedWorkspace>,
+pub struct SavedLayout {
+    pub active: usize,
+    pub workspaces: Vec<SavedWorkspace>,
 }
 
 pub fn layout_path() -> PathBuf {
@@ -89,14 +89,14 @@ fn has_tabs(dock: &DockState<PanelTab>) -> bool {
 /// collide with ids created at runtime.
 fn renumber_tabs(dock: &mut DockState<PanelTab>) {
     for (_, tab) in dock.iter_all_tabs_mut() {
-        tab.uid = crate::next_tab_uid();
+        tab.uid = crate::kernel::dock::next_tab_uid();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{add_tab, default_workspaces, TabContent};
+    use crate::kernel::dock::{add_tab, default_workspaces, TabContent};
 
     #[test]
     fn saved_layout_restores_order_and_active_workspace() {

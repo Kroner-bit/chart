@@ -1,0 +1,29 @@
+//! Kernel modulok - Host magja
+pub mod app;
+pub mod dock;
+pub mod plugin_host;
+pub mod bus;
+pub mod layout;
+pub mod session;
+pub mod logging;
+pub mod process;
+
+// Re-exportok a host számára. A binary crate figyelmeztet a fel nem
+// használt re-exportokra, ezért itt explicitly engedélyezzük őket: a mod.rs
+// feladata a kernel teljes publikus API-jának egy helyen való exportálása.
+#[allow(unused_imports)]
+pub use app::HostApp;
+#[allow(unused_imports)]
+pub use dock::{Workspace, TabContent, PanelTab, default_workspaces, workspace, add_tab};
+#[allow(unused_imports)]
+pub use plugin_host::{PluginManager, PluginEntry, LoadedPlugin, UiCommand, HostContext};
+#[allow(unused_imports)]
+pub use bus::{MessageBus, BusEvent, BusSnapshot, EdgeView, HOST_SENDER, HOST_EDGE_IDLE_TTL};
+#[allow(unused_imports)]
+pub use layout::{apply, to_bytes, layout_path, SavedLayout, apply_bytes};
+#[allow(unused_imports)]
+pub use session::{load_default, save as save_session, session_path};
+#[allow(unused_imports)]
+pub use logging::{init_logging, Logging, LogBridge};
+#[allow(unused_imports)]
+pub use process::{ProcessRegistry, ManagedProcess};

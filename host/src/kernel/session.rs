@@ -62,6 +62,6 @@ mod tests {
         assert!(load(&path).is_empty());
         std::fs::write(&path, "not json").unwrap();
         assert!(load(&path).is_empty());
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path);
     }
 }

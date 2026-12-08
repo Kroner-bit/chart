@@ -15,7 +15,7 @@ pub const HOST_SENDER: &str = "HostUI";
 
 /// Idle timeout after which `HostUI` edges are removed from the Bus Graph.
 /// Plugin edges stay until the plugin is unloaded.
-const HOST_EDGE_IDLE_TTL: Duration = Duration::from_secs(60);
+pub const HOST_EDGE_IDLE_TTL: Duration = Duration::from_secs(60);
 
 /// Time constant of the rate estimate, in seconds. A steady stream of N
 /// messages per second converges to a rate of N.

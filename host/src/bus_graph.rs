@@ -4,7 +4,7 @@
 //! Node order inside each column is chosen to minimise crossing links
 //! (barycentre sweeps, the usual layered-graph heuristic).
 
-use crate::bus::{BusSnapshot, EdgeView};
+use crate::kernel::bus::{BusSnapshot, EdgeView};
 use crate::ui_kit::{self, color, Col};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use plugin_api::TextStyle;

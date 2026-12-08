@@ -1,5 +1,5 @@
-use crate::bus::{BusEvent, MessageBus};
-use crate::process_monitor::ProcessRegistry;
+use super::bus::{BusEvent, MessageBus};
+use super::process::ProcessRegistry;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use plugin_api::{decode_payload, encode_payload, PythonIpcMessage, RunnerMessage, UiNode};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
