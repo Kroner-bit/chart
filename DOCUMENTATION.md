@@ -76,13 +76,14 @@ A repository egyetlen Cargo workspace-ként szerveződik:
 
 ```text
 chart/
-├── Cargo.toml                  # Workspace definíció (plugin_api, host, plugin_runner, examples/rust_plugin)
+├── Cargo.toml                  # Workspace definíció (plugin_api, ui_kit, host, plugin_runner, examples/rust_plugin)
 ├── README.md                   # Rövid áttekintő és gyorsindítás
 ├── DOCUMENTATION.md            # Ez a teljes dokumentáció
 ├── assets/
 │   └── icon.svg                # Alkalmazás ikon
-├── plugin_api/                 # Közös ABI + IPC protokoll + UI-kit típusok
+├── plugin_api/                 # kroner_plugin_api crate: közös ABI + IPC protokoll + UI-kit típusok
 │   └── src/lib.rs              # HostApi, UiNode, UiEvent, PythonIpcMessage, RunnerMessage
+├── ui_kit/                     # kroner_ui_kit crate: közös téma, komponensek és UiNode JSON renderelő
 ├── host/                       # Főalkalmazás (host.exe)
 │   ├── build.rs                # Windows erőforrás / build script
 │   └── src/
@@ -91,9 +92,8 @@ chart/
 │       ├── bus_graph.rs        # 3-oszlopos Bus Graph vizualizáció és barycenter rendezés
 │       ├── plugin_manager.rs   # Plugin felderítés, plugin_runner indítás, Python IPC híd
 │       ├── process_monitor.rs  # ProcessRegistry, sysinfo metrikák, Kill
-│       ├── ui_kit.rs           # Közös téma, komponensek és UiNode JSON renderelő
 │       └── logging.rs          # 3-irányú nem-blokkoló naplózás + Windows QuickEdit tiltás
-├── plugin_runner/              # Izolált futtató környezet Rust DLL-ekhez (plugin_runner.exe)
+├── plugin_runner/              # kroner_plugin_runner crate: izolált futtató környezet Rust DLL-ekhez (plugin_runner.exe)
 │   └── src/main.rs             # TCP kliens, libloading, HostApi C-ABI híd
 └── examples/
     ├── rust_plugin/            # Minta Rust cdylib plugin (WebView2 Demo Browser + bus)
@@ -335,7 +335,7 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-plugin_api = { path = "../../plugin_api" }
+kroner_plugin_api = { version = "1.0.0", path = "../../plugin_api" }
 ```
 
 ### 6.2 Belépési és kilépési pontok
@@ -367,7 +367,7 @@ A plugin a `register_menu_item` hívással (Rust) vagy a `menu_item` üzenettel 
 ### 6.4 Minimális Rust plugin példa
 
 ```rust
-use plugin_api::{ButtonVariant, HostApi, UiEvent, UiNode, ui_event_topic};
+use kroner_plugin_api::{ButtonVariant, HostApi, UiEvent, UiNode, ui_event_topic};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::atomic::{AtomicPtr, Ordering};
 
@@ -381,7 +381,7 @@ extern "C" fn on_ui_event(
     payload_len: usize,
 ) {
     let bytes = unsafe { std::slice::from_raw_parts(payload, payload_len) };
-    if let Ok(ev) = plugin_api::serde_json::from_slice::<UiEvent>(bytes) {
+    if let Ok(ev) = kroner_plugin_api::serde_json::from_slice::<UiEvent>(bytes) {
         if ev.widget_id == "btn_ping" && ev.kind == "click" {
             let api = unsafe { &*HOST_API.load(Ordering::SeqCst) };
             let sender = CString::new("my_plugin").unwrap();
@@ -408,7 +408,7 @@ pub unsafe extern "C" fn plugin_init(api: *const HostApi) -> i32 {
         UiNode::heading("Rust Plugin Panel"),
         UiNode::button("btn_ping", "Send Ping", ButtonVariant::Primary),
     ]);
-    let ui_json = CString::new(plugin_api::serde_json::to_string(&ui).unwrap()).unwrap();
+    let ui_json = CString::new(kroner_plugin_api::serde_json::to_string(&ui).unwrap()).unwrap();
     let pid_c = CString::new(panel_id).unwrap();
     let title_c = CString::new("My Rust Panel").unwrap();
     (host.render_panel)(host.host_ctx, pid_c.as_ptr(), title_c.as_ptr(), ui_json.as_ptr());

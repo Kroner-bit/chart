@@ -64,7 +64,7 @@ RUST_LOG="debug,wry=warn,webview2=warn" host.exe
 A plugin egy `cdylib`-ként épül, és exportálja a `plugin_init` függvényt:
 
 ```rust
-use plugin_api::HostApi;
+use kroner_plugin_api::HostApi;
 
 #[no_mangle]
 pub unsafe extern "C" fn plugin_init(api: *const HostApi) -> i32 {
@@ -74,7 +74,7 @@ pub unsafe extern "C" fn plugin_init(api: *const HostApi) -> i32 {
 }
 ```
 
-A `plugin_api` crate C-ABI-kompatibilis `HostApi` struktúrát ad, így a plugin
+A `kroner_plugin_api` crate (crates.io-n közzétéve) C-ABI-kompatibilis `HostApi` struktúrát ad, így a plugin
 tiszta C-kötéssel is írható, nem csak Rustban.
 
 **Folyamat-modell:** minden Rust DLL-plugin a `plugin_runner.exe` nevű külön
@@ -128,6 +128,22 @@ Rust pluginből a `render_panel` és `close_panel` C-API hívások ugyanezt adj�
 Az ablakok nem váltanak maguktól fókuszt: háttérből érkező panel a dockba
 kerül, de az aktív tab nem változik. Fókuszt csak a Window menü vagy a
 felhasználó kattintása ad.
+
+## SDK crates (crates.io)
+
+A moduláris host SDK-ja három közzétett crate-ból áll (v1.0.0):
+
+| Crate | Leírás |
+|-------|--------|
+| [`kroner_plugin_api`](https://crates.io/crates/kroner_plugin_api) | Közös protokoll: C-ABI `HostApi`, `UiNode`/`UiEvent`, `RunnerMessage` |
+| [`kroner_ui_kit`](https://crates.io/crates/kroner_ui_kit) | Közös egui téma és komponensek (kártyák, táblák, badge-ek, panel-renderelő) |
+| [`kroner_plugin_runner`](https://crates.io/crates/kroner_plugin_runner) | Folyamat-izolált Rust plugin futtató bináris (`plugin_runner`) |
+
+```sh
+cargo add kroner_plugin_api
+cargo add kroner_ui_kit
+cargo install kroner_plugin_runner
+```
 
 ## Build és futtatás
 
