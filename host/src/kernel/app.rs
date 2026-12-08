@@ -1,4 +1,4 @@
-use super::bus::{BusEvent, MessageBus, HOST_SENDER};
+﻿use super::bus::{BusEvent, MessageBus, HOST_SENDER};
 use super::dock::{add_tab, default_workspaces, PanelTab, TabContent, Workspace};
 use super::plugin_host::{available_plugins, plugin_dir, PluginEntry, PluginManager, UiCommand};
 use super::process::ProcessRegistry;
@@ -8,7 +8,7 @@ use crate::bus_graph;
 use crossbeam_channel::{unbounded, Receiver};
 use eframe::egui;
 use egui_dock::{DockArea, DockState, Node, NodeIndex, SurfaceIndex, TabIndex, TabViewer};
-use plugin_api::{ui_event_topic, ButtonVariant, TextStyle, Tone, UiEvent, UiNode};
+use kroner_plugin_api::{ui_event_topic, ButtonVariant, TextStyle, Tone, UiEvent, UiNode};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,11 +40,11 @@ pub struct HostApp {
     rename_open: bool,
     rename_draft: String,
     /// Menu entries the plugins registered in the Window menu.
-    plugin_menu_items: Vec<(String, plugin_api::MenuItem)>,
+    plugin_menu_items: Vec<(String, kroner_plugin_api::MenuItem)>,
     /// Plugin paths last written to the session file.
     last_session_json: String,
     /// Window-menu entry clicked this frame, handled after the menu closes.
-    pending_menu_click: Option<plugin_api::MenuItem>,
+    pending_menu_click: Option<kroner_plugin_api::MenuItem>,
     dock_style: egui_dock::Style,
     bus: MessageBus,
     processes: ProcessRegistry,
@@ -384,7 +384,7 @@ impl HostApp {
                     panel_id,
                 } => {
                     tracing::info!(owner = %owner, item = %item_id, label = %label, "UI: plugin menu item registered");
-                    let item = plugin_api::MenuItem {
+                    let item = kroner_plugin_api::MenuItem {
                         item_id,
                         label,
                         panel_id,
@@ -618,7 +618,7 @@ impl HostApp {
                             self.switch_workspace(i);
                         }
                         ui.separator();
-                        if ui.button("Rename current…").clicked() {
+                        if ui.button("Rename currentâ€¦").clicked() {
                             self.rename_draft = self.workspaces[self.active_ws].name.clone();
                             self.rename_open = true;
                             ui.close_menu();
@@ -648,7 +648,7 @@ impl HostApp {
                                 .collect();
                             panels.sort();
                             for (id, title, owner) in panels {
-                                if ui.button(format!("{title}  ·  {owner}")).clicked() {
+                                if ui.button(format!("{title}  Â·  {owner}")).clicked() {
                                     self.dismissed_panels.remove(&id);
                                     self.open_or_focus(TabContent::PluginPanel { panel_id: id });
                                     ui.close_menu();
@@ -662,7 +662,7 @@ impl HostApp {
                             let mut items = self.plugin_menu_items.clone();
                             items.sort_by(|a, b| (&a.0, &a.1.label).cmp(&(&b.0, &b.1.label)));
                             for (owner, item) in items {
-                                if ui.button(format!("{}  ·  {owner}", item.label)).clicked() {
+                                if ui.button(format!("{}  Â·  {owner}", item.label)).clicked() {
                                     self.pending_menu_click = Some(item);
                                     ui.close_menu();
                                 }
@@ -745,11 +745,11 @@ impl HostApp {
                         self.active_ws + 1,
                         self.workspaces[self.active_ws].name.as_str()
                     )));
-                    ui.label(muted("·".into()));
+                    ui.label(muted("Â·".into()));
                     ui.label(muted(format!("{} plugins loaded", self.plugin_manager.loaded.len())));
-                    ui.label(muted("·".into()));
+                    ui.label(muted("Â·".into()));
                     ui.label(muted(format!("{} processes", self.processes.list().len())));
-                    ui.label(muted("·".into()));
+                    ui.label(muted("Â·".into()));
                     ui.label(muted(format!("{} bus messages", self.bus_logs.len())));
                 });
             });
@@ -1005,8 +1005,8 @@ impl<'a> AppTabViewer<'a> {
         let mut all_topics: Vec<(String, usize)> = topic_subs.into_iter().collect();
         // Put non-UI-event topics with active subscribers first, then alphabetical.
         all_topics.sort_by(|a, b| {
-            let a_ui = a.0.starts_with(plugin_api::UI_EVENT_TOPIC_PREFIX);
-            let b_ui = b.0.starts_with(plugin_api::UI_EVENT_TOPIC_PREFIX);
+            let a_ui = a.0.starts_with(kroner_plugin_api::UI_EVENT_TOPIC_PREFIX);
+            let b_ui = b.0.starts_with(kroner_plugin_api::UI_EVENT_TOPIC_PREFIX);
             a_ui.cmp(&b_ui)
                 .then_with(|| (b.1 > 0).cmp(&(a.1 > 0)))
                 .then_with(|| a.0.cmp(&b.0))
@@ -1030,7 +1030,7 @@ impl<'a> AppTabViewer<'a> {
 
                 egui::ComboBox::from_id_salt("bus_topic_picker")
                     .width(picker_w)
-                    .selected_text("Pick topic…")
+                    .selected_text("Pick topicâ€¦")
                     .show_ui(ui, |ui| {
                         if all_topics.is_empty() {
                             ui_kit::text(ui, "No active topics yet", TextStyle::Muted);
@@ -1186,7 +1186,7 @@ impl<'a> AppTabViewer<'a> {
                 }
                 ui.add(
                     egui::TextEdit::singleline(self.bus_filter_text)
-                        .hint_text("Filter…")
+                        .hint_text("Filterâ€¦")
                         .margin(egui::Margin::symmetric(6.0, 3.0))
                         .desired_width(130.0),
                 );
@@ -1396,7 +1396,7 @@ impl<'a> AppTabViewer<'a> {
                         let details = if topics.is_empty() {
                             pid
                         } else {
-                            format!("{pid}  ·  topics: {}", topics.join(", "))
+                            format!("{pid}  Â·  topics: {}", topics.join(", "))
                         };
                         ui_kit::text(ui, details, TextStyle::Muted);
                     });
@@ -1426,7 +1426,7 @@ impl<'a> AppTabViewer<'a> {
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut filter)
-                    .hint_text("Filter…")
+                    .hint_text("Filterâ€¦")
                     .margin(egui::Margin::symmetric(8.0, 5.0))
                     .desired_width(200.0),
             );
@@ -1490,14 +1490,14 @@ impl<'a> AppTabViewer<'a> {
                 let state = self.panel_states.entry(panel_id.to_string()).or_default();
                 ui_kit::render_plugin_ui(ui, panel_id, &panel.root, state, self.ui_events);
             }
-            None => ui_kit::empty_state(ui, "Waiting for plugin…"),
+            None => ui_kit::empty_state(ui, "Waiting for pluginâ€¦"),
         }
     }
 
     fn show_webview(&mut self, ui: &mut egui::Ui, panel_id: &str) {
         // A tab restored from the saved layout before its plugin started again.
         if !self.webviews.contains_key(panel_id) {
-            ui_kit::empty_state(ui, "Waiting for plugin…");
+            ui_kit::empty_state(ui, "Waiting for pluginâ€¦");
             return;
         }
         let rect = ui.available_rect_before_wrap();
@@ -1612,13 +1612,13 @@ impl eframe::App for HostApp {
                 .find(|(_, i)| i.item_id == item.item_id)
                 .cloned()
             {
-                let event = plugin_api::MenuEvent {
+                let event = kroner_plugin_api::MenuEvent {
                     owner,
                     item_id: item.item_id,
                 };
                 if let Ok(payload) = serde_json::to_vec(&event) {
                     self.bus
-                        .publish(HOST_SENDER.to_string(), plugin_api::MENU_TOPIC.to_string(), payload);
+                        .publish(HOST_SENDER.to_string(), kroner_plugin_api::MENU_TOPIC.to_string(), payload);
                 }
             }
         }

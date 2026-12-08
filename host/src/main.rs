@@ -8,9 +8,9 @@
 mod bus_graph;
 mod kernel;
 mod process_monitor;
-mod ui_kit;
 
 use eframe::egui;
+use kroner_ui_kit as ui_kit;
 
 fn main() -> eframe::Result<()> {
     let logging = kernel::logging::init_logging();

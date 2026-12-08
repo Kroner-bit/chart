@@ -1,4 +1,4 @@
-//! Bus Graph: who publishes to which topic, who subscribes, and how much
+﻿//! Bus Graph: who publishes to which topic, who subscribes, and how much
 //! data moves along each link. Drawn with plain egui painting.
 //!
 //! Node order inside each column is chosen to minimise crossing links
@@ -7,7 +7,7 @@
 use crate::kernel::bus::{BusSnapshot, EdgeView};
 use crate::ui_kit::{self, color, Col};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
-use plugin_api::TextStyle;
+use kroner_plugin_api::TextStyle;
 use std::collections::{BTreeSet, HashMap};
 
 const NODE_W: f32 = 168.0;
@@ -35,7 +35,7 @@ pub fn show(ui: &mut egui::Ui, snap: &BusSnapshot) {
         ui,
         "Bus Graph",
         &format!(
-            "{} publishers  ·  {} topics  ·  {} subscribers  ·  {:.1} msg/s  ·  {}",
+            "{} publishers  Â·  {} topics  Â·  {} subscribers  Â·  {:.1} msg/s  Â·  {}",
             senders.len(),
             topics.len(),
             subscribers.len(),
@@ -119,7 +119,7 @@ pub fn show(ui: &mut egui::Ui, snap: &BusSnapshot) {
         painter.text(
             Pos2::new(mid.x, mid.y - 9.0),
             Align2::CENTER_BOTTOM,
-            format!("{:.1} msg/s · {}", edge.msgs_per_sec, fmt_rate(edge.bytes_per_sec)),
+            format!("{:.1} msg/s Â· {}", edge.msgs_per_sec, fmt_rate(edge.bytes_per_sec)),
             FontId::proportional(10.5),
             color::FG,
         );
@@ -413,9 +413,9 @@ fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 
 fn tooltip(painter: &egui::Painter, bounds: Rect, at: Pos2, e: &EdgeView) {
     let lines = [
-        format!("{}  →  {}", e.sender, e.topic),
-        format!("{:.1} msg/s  ·  {}", e.msgs_per_sec, fmt_rate(e.bytes_per_sec)),
-        format!("total {} msgs  ·  {}", e.messages, fmt_bytes(e.bytes as f64)),
+        format!("{}  â†’  {}", e.sender, e.topic),
+        format!("{:.1} msg/s  Â·  {}", e.msgs_per_sec, fmt_rate(e.bytes_per_sec)),
+        format!("total {} msgs  Â·  {}", e.messages, fmt_bytes(e.bytes as f64)),
     ];
     let text = lines.join("\n");
     let font = FontId::proportional(11.5);
@@ -437,7 +437,7 @@ fn shorten(text: &str, max_chars: usize) -> String {
         text.to_string()
     } else {
         let cut: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{cut}…")
+        format!("{cut}â€¦")
     }
 }
 

@@ -8,7 +8,7 @@
 //! numbers in the Process Monitor.
 
 use libloading::Library;
-use plugin_api::{
+use kroner_plugin_api::{
     decode_payload, encode_payload, HostApi, PluginInitFn, PluginShutdownFn, RunnerMessage, UiNode,
 };
 use std::ffi::{c_char, c_void, CStr, CString};

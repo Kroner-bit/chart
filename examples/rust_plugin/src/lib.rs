@@ -1,4 +1,4 @@
-use plugin_api::{HostApi, MENU_TOPIC};
+use kroner_plugin_api::{HostApi, MENU_TOPIC};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::atomic::{AtomicPtr, Ordering};
 

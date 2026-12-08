@@ -1,7 +1,7 @@
-use super::bus::{BusEvent, MessageBus};
+﻿use super::bus::{BusEvent, MessageBus};
 use super::process::ProcessRegistry;
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use plugin_api::{decode_payload, encode_payload, PythonIpcMessage, RunnerMessage, UiNode};
+use kroner_plugin_api::{decode_payload, encode_payload, PythonIpcMessage, RunnerMessage, UiNode};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};

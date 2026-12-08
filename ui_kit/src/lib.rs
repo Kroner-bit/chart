@@ -2,16 +2,16 @@
 //! panels AND by plugin panels (rendered from a declarative [`UiNode`] tree),
 //! so every window in the app looks and behaves the same.
 
-use eframe::egui::{
+use egui::{
     self, Align, Color32, Label, Layout, Margin, Response, RichText, Rounding, Stroke, Ui,
 };
 use egui_extras::{Column, TableBuilder};
-use plugin_api::{ButtonVariant, TextStyle, Tone, UiEvent, UiNode};
+use kroner_plugin_api::{ButtonVariant, TextStyle, Tone, UiEvent, UiNode};
 use std::collections::HashMap;
 use std::hash::Hash;
 
 pub mod color {
-    use eframe::egui::Color32;
+    use egui::Color32;
 
     // Project palette. Every colour in the UI comes from here.
     pub const INFO: Color32 = Color32::from_rgb(0x00, 0x9D, 0xDC);
@@ -124,6 +124,7 @@ pub fn apply_theme(ctx: &egui::Context) {
 }
 
 /// Dock (tab bar / tab body) styling matching the theme.
+#[cfg(feature = "dock")]
 pub fn dock_style(style: &egui::Style) -> egui_dock::Style {
     let mut d = egui_dock::Style::from_egui(style);
     d.main_surface_border_stroke = Stroke::NONE;

@@ -1,7 +1,17 @@
 [package]
-name = "plugin_api"
-version = "0.1.0"
+name = "kroner_plugin_api"
+version = "1.0.0"
 edition = "2021"
+description = "Common plugin protocol for modular Rust hosts: C-ABI HostApi, declarative UiNode/UiEvent UI trees, RunnerMessage IPC"
+documentation = "https://docs.rs/kroner_plugin_api"
+repository = "https://github.com/Kroner-bit/chart"
+homepage = "https://github.com/Kroner-bit/chart"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["plugin", "abi", "ipc", "plugin-system"]
+categories = ["gui", "development-tools"]
+publish = true
+include = ["src/**/*", "README.md", "CHANGELOG.md", "LICENSE*"]
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }

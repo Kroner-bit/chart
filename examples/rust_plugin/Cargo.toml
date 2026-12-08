@@ -7,4 +7,4 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-plugin_api = { path = "../../plugin_api" }
+kroner_plugin_api = { path = "../../plugin_api" }
