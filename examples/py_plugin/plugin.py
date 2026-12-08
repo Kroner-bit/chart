@@ -67,6 +67,13 @@ def handle_event(ev: dict):
     render()
 
 
+def handle_menu(ev: dict):
+    """Click on our Window-menu entry: re-render our panel (reopens it)."""
+    payload = ev.get("payload", {})
+    if payload.get("item_id") == "show_panel":
+        render()
+
+
 def listen_host():
     for line in sys.stdin:
         line = line.strip()
@@ -80,6 +87,8 @@ def listen_host():
             continue
         if ev.get("topic") == EVENT_TOPIC:
             handle_event(ev)
+        elif ev.get("topic") == "ui.menu":
+            handle_menu(ev)
         else:
             with state_lock:
                 state["last"] = f"{ev.get('sender')} on {ev.get('topic')}"
@@ -89,6 +98,9 @@ def listen_host():
 def main():
     send({"type": "bus_subscribe", "topic": "demo.topic"})
     send({"type": "bus_subscribe", "topic": EVENT_TOPIC})
+    send({"type": "bus_subscribe", "topic": "ui.menu"})
+    # Add "Python demo panel" to the host's Window menu.
+    send({"type": "menu_item", "item_id": "show_panel", "label": "Python demo panel", "panel_id": PANEL})
     render()
 
     threading.Thread(target=listen_host, daemon=True).start()

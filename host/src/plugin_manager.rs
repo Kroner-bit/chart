@@ -38,24 +38,31 @@ pub fn available_plugins() -> Vec<PluginEntry> {
             if !path.is_file() {
                 continue;
             }
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.to_ascii_lowercase());
-            let is_python = match ext.as_deref() {
-                Some("dll") | Some("so") => false,
-                Some("py") => true,
-                _ => continue,
-            };
-            out.push(PluginEntry {
-                name: plugin_name(&path),
-                path,
-                is_python,
-            });
+            if let Some(entry) = entry_for(path) {
+                out.push(entry);
+            }
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+/// Describes a plugin file, or `None` if it is not a plugin.
+pub fn entry_for(path: PathBuf) -> Option<PluginEntry> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    let is_python = match ext.as_deref() {
+        Some("dll") | Some("so") => false,
+        Some("py") => true,
+        _ => return None,
+    };
+    Some(PluginEntry {
+        name: plugin_name(&path),
+        path,
+        is_python,
+    })
 }
 
 /// Display name / owner id of a plugin: its file stem.
@@ -88,10 +95,17 @@ pub enum UiCommand {
     },
     /// Close one panel (native or WebView) of `owner`.
     ClosePanel { owner: String, panel_id: String },
-    /// Close every panel opened by `owner` (plugin unloaded).
+    /// Close every panel opened by `owner` (plugin unloaded or exited).
     ClosePluginPanels { owner: String },
     /// A plugin process exited on its own: forget it and close its panels.
     PluginExited { owner: String, pid: u32 },
+    /// A plugin added an entry to the Window menu.
+    MenuItem {
+        owner: String,
+        item_id: String,
+        label: String,
+        panel_id: Option<String>,
+    },
 }
 
 /// Services shared by every plugin.
@@ -130,6 +144,8 @@ pub struct PluginManager {
     pub loaded: Vec<LoadedPlugin>,
     /// Keys of plugins that are starting in the background.
     pending: Vec<String>,
+    /// Paths loaded this session. Saved by the host and reloaded at startup.
+    autostart: Vec<PathBuf>,
     done_tx: Sender<LoadDone>,
     done_rx: Receiver<LoadDone>,
 }
@@ -145,6 +161,7 @@ impl PluginManager {
             },
             loaded: Vec::new(),
             pending: Vec::new(),
+            autostart: Vec::new(),
             done_tx,
             done_rx,
         }
@@ -159,6 +176,36 @@ impl PluginManager {
     /// True while a plugin with this path is starting.
     pub fn is_pending(&self, path: &Path) -> bool {
         self.pending.contains(&path_key(path))
+    }
+
+    /// Paths to load again at the next start (the saved session).
+    pub fn autostart_paths(&self) -> Vec<PathBuf> {
+        self.autostart.clone()
+    }
+
+    /// Restores the saved session: these paths are offered to `autostart`.
+    pub fn set_autostart(&mut self, paths: Vec<PathBuf>) {
+        self.autostart = paths;
+    }
+
+    /// Loads every saved plugin that is not running yet. Called once at
+    /// startup. Returns the number of plugins that were started.
+    pub fn autostart(&mut self) -> usize {
+        let mut started = 0;
+        for path in self.autostart.clone() {
+            let Some(entry) = entry_for(path) else { continue };
+            match self.load(&entry) {
+                Ok(()) => started += 1,
+                Err(e) => tracing::warn!(path = %entry.path.display(), error = %e, "Autostart skipped"),
+            }
+        }
+        started
+    }
+
+    fn remember(&mut self, path: &Path) {
+        if !self.autostart.iter().any(|p| path_key(p) == path_key(path)) {
+            self.autostart.push(path.to_path_buf());
+        }
     }
 
     /// Starts a plugin. Python plugins start immediately; Rust plugins start
@@ -179,6 +226,7 @@ impl PluginManager {
             self.pending.retain(|k| k != &done.key);
             match done.result {
                 Ok(plugin) => {
+                    self.remember(&plugin.path);
                     self.loaded.push(plugin);
                     messages.push(format!("Plugin '{}' loaded", done.name));
                 }
@@ -210,7 +258,8 @@ impl PluginManager {
 
     /// Unloads a plugin by path. Rust plugins get a shutdown message and are
     /// force-killed if they do not exit; Python plugins are killed directly.
-    /// Every panel the plugin opened is closed.
+    /// Every panel the plugin opened is closed, and the plugin is removed
+    /// from the saved session.
     pub fn unload_plugin(&mut self, path: &Path) -> Result<(), String> {
         let key = path_key(path);
         let pos = self
@@ -219,34 +268,60 @@ impl PluginManager {
             .position(|p| p.key == key)
             .ok_or_else(|| format!("Plugin is not loaded: {}", path.display()))?;
         let plugin = self.loaded.remove(pos);
+        self.autostart.retain(|p| path_key(p) != key);
 
         self.host.bus.unsubscribe_owner(&plugin.name);
-        if let Some(control) = &plugin.control {
-            let _ = send_to(control, &RunnerMessage::Shutdown);
-        }
-        if let Some(pid) = plugin.pid {
-            tracing::info!(plugin = %plugin.name, pid = pid, "Plugin unload: stopping process");
-            let host = self.host.clone();
-            let is_rust = !plugin.is_python;
-            thread::spawn(move || {
-                if is_rust {
-                    // Give the runner a moment to run plugin_shutdown and exit.
-                    thread::sleep(Duration::from_millis(1500));
-                }
-                if host.processes.list().iter().any(|p| p.pid == pid) {
-                    host.processes.kill_process(pid);
-                }
-            });
-        }
+        self.stop_process(&plugin);
         let _ = self.host.ui_tx.send(UiCommand::ClosePluginPanels {
             owner: plugin.name.clone(),
         });
         Ok(())
     }
 
+    /// Stops one plugin process: asks a runner to shut down, then kills it
+    /// if it is still alive shortly after.
+    fn stop_process(&self, plugin: &LoadedPlugin) {
+        if let Some(control) = &plugin.control {
+            let _ = send_to(control, &RunnerMessage::Shutdown);
+        }
+        if let Some(pid) = plugin.pid {
+            tracing::info!(plugin = %plugin.name, pid = pid, "Plugin: stopping process");
+            let processes = self.host.processes.clone();
+            let grace = if plugin.is_python { 0 } else { 1500 };
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(grace));
+                if processes.list().iter().any(|p| p.pid == pid) {
+                    processes.kill_process(pid);
+                }
+            });
+        }
+    }
+
+    /// Stops every plugin because the host is exiting. The saved session is
+    /// kept, so the plugins start again with the host.
+    pub fn shutdown_all(&mut self) {
+        let plugins = self.loaded.clone();
+        for plugin in &plugins {
+            self.host.bus.unsubscribe_owner(&plugin.name);
+            if let Some(control) = &plugin.control {
+                let _ = send_to(control, &RunnerMessage::Shutdown);
+            }
+        }
+        // Give the runners a moment to run plugin_shutdown, then make sure
+        // nothing outlives the host (the job object covers a hard crash).
+        thread::sleep(Duration::from_millis(400));
+        for plugin in &plugins {
+            if let Some(pid) = plugin.pid {
+                self.host.processes.kill_process(pid);
+            }
+        }
+        self.loaded.clear();
+    }
+
     /// Removes a plugin whose process exited on its own. Matching on the PID
     /// keeps a late exit notice from an unloaded instance from removing a
     /// freshly reloaded one. Returns true if something was removed.
+    /// The plugin stays in the saved session.
     pub fn forget(&mut self, owner: &str, pid: u32) -> bool {
         let before = self.loaded.len();
         self.loaded
@@ -283,7 +358,7 @@ impl PluginManager {
         }
         tracing::error!(
             "Python plugin: no working Python interpreter found (tried python, py -3, python3). \
-             Install Python or fix the Microsoft Store app execution alias."
+             Install Python or fix the Microsoft Store app execution alias for 'python'."
         );
         None
     }
@@ -316,6 +391,7 @@ impl PluginManager {
             tracing::error!(path = %script_path, error = %e, "Python plugin: failed to spawn python");
             format!("Failed to spawn python plugin: {e}")
         })?;
+        kill_with_host(&child);
 
         let pid = child.id();
         let name = plugin_name(&path_buf);
@@ -326,12 +402,13 @@ impl PluginManager {
         self.loaded.push(LoadedPlugin {
             key,
             name: name.clone(),
-            path: path_buf,
+            path: path_buf.clone(),
             is_python: true,
             pid: Some(pid),
             topics: Arc::new(Mutex::new(Vec::new())),
             control: None,
         });
+        self.remember(&path_buf);
 
         let stdout = child.stdout.take().ok_or("Missing stdout")?;
         let mut stdin = child.stdin.take().ok_or("Missing stdin")?;
@@ -369,72 +446,131 @@ impl PluginManager {
                     tracing::warn!(pid = pid, line = %line, "Python plugin: undecodable stdout line (expected one JSON object per line)");
                     continue;
                 };
-                match msg {
+                let command = match msg {
                     PythonIpcMessage::BusPublish { topic, payload } => {
                         let bytes = serde_json::to_vec(&payload).unwrap_or_default();
                         host.bus.publish(name.clone(), topic, bytes);
+                        None
                     }
                     PythonIpcMessage::BusSubscribe { topic } => {
                         host.bus.subscribe(name.clone(), topic, py_tx.clone());
+                        None
                     }
                     PythonIpcMessage::RegisterProcess { pid: sub_pid, name: proc_name } => {
                         host.processes.register(sub_pid, proc_name, name.clone());
+                        None
                     }
                     PythonIpcMessage::UnregisterProcess { pid: sub_pid } => {
                         host.processes.unregister(sub_pid);
+                        None
                     }
                     PythonIpcMessage::OpenWebview {
                         panel_id,
                         title,
                         url_or_html,
                         is_html,
-                    } => {
-                        let _ = host.ui_tx.send(UiCommand::OpenWebview {
-                            owner: name.clone(),
-                            panel_id,
-                            title,
-                            url_or_html,
-                            is_html,
-                        });
-                    }
+                    } => Some(UiCommand::OpenWebview {
+                        owner: name.clone(),
+                        panel_id,
+                        title,
+                        url_or_html,
+                        is_html,
+                    }),
                     PythonIpcMessage::UiRender {
                         panel_id,
                         title,
                         root,
-                    } => {
-                        let _ = host.ui_tx.send(UiCommand::RenderPanel {
-                            owner: name.clone(),
-                            panel_id,
-                            title,
-                            root,
-                        });
-                    }
-                    PythonIpcMessage::ClosePanel { panel_id } => {
-                        let _ = host.ui_tx.send(UiCommand::ClosePanel {
-                            owner: name.clone(),
-                            panel_id,
-                        });
-                    }
-                    PythonIpcMessage::UiText { panel_id, text } => {
-                        let _ = host.ui_tx.send(UiCommand::RenderPanel {
-                            owner: name.clone(),
-                            title: panel_id.clone(),
-                            panel_id,
-                            root: UiNode::code(text),
-                        });
-                    }
-                    PythonIpcMessage::BusEvent { .. } => {}
+                    } => Some(UiCommand::RenderPanel {
+                        owner: name.clone(),
+                        panel_id,
+                        title,
+                        root,
+                    }),
+                    PythonIpcMessage::ClosePanel { panel_id } => Some(UiCommand::ClosePanel {
+                        owner: name.clone(),
+                        panel_id,
+                    }),
+                    PythonIpcMessage::MenuItem {
+                        item_id,
+                        label,
+                        panel_id,
+                    } => Some(UiCommand::MenuItem {
+                        owner: name.clone(),
+                        item_id,
+                        label,
+                        panel_id: (!panel_id.is_empty()).then_some(panel_id),
+                    }),
+                    PythonIpcMessage::UiText { panel_id, text } => Some(UiCommand::RenderPanel {
+                        owner: name.clone(),
+                        title: panel_id.clone(),
+                        panel_id,
+                        root: UiNode::code(text),
+                    }),
+                    PythonIpcMessage::BusEvent { .. } => None,
+                };
+                if let Some(command) = command {
+                    let _ = host.ui_tx.send(command);
                 }
             }
             let exit_status = child.wait();
             tracing::info!(pid = pid, status = ?exit_status, "Python plugin: process exited");
             host.processes.unregister(pid);
-            let _ = host.ui_tx.send(UiCommand::PluginExited { owner: name, pid });
+            let _ = host.ui_tx.send(UiCommand::PluginExited {
+                owner: name,
+                pid,
+            });
         });
 
         Ok(())
     }
 }
+
+// ---------------------------------------------------------------------------
+// Process lifetime
+// ---------------------------------------------------------------------------
+
+/// On Windows, puts a child process into the host's job object so it cannot
+/// outlive the host, even if the host crashes.
+#[cfg(windows)]
+fn kill_with_host(child: &Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject,
+        JobObjectExtendedLimitInformation, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    };
+
+    static JOB: OnceLock<usize> = OnceLock::new();
+    let job = *JOB.get_or_init(|| unsafe {
+        let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if handle.is_null() {
+            tracing::warn!("Could not create the plugin job object; plugins may outlive a crashing host");
+            return 0;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            handle,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const _,
+            std::mem::size_of_val(&info) as u32,
+        ) == 0
+        {
+            tracing::warn!("Could not configure the plugin job object");
+        }
+        handle as usize
+    });
+
+    if job != 0 {
+        let ok = unsafe { AssignProcessToJobObject(job as _, child.as_raw_handle() as _) };
+        if ok == 0 {
+            tracing::warn!(pid = child.id(), "Could not add plugin process to the job object");
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn kill_with_host(_child: &Child) {}
 
 // ---------------------------------------------------------------------------
 // Rust plugins: one runner process per DLL
@@ -509,6 +645,7 @@ fn start_runner(host: HostContext, name: String, path: PathBuf) -> Result<Loaded
     let mut child = command
         .spawn()
         .map_err(|e| format!("failed to start plugin runner: {e}"))?;
+    kill_with_host(&child);
     let pid = child.id();
     if let Some(out) = child.stdout.take() {
         forward_output(name.clone(), pid, out, "stdout");
@@ -621,58 +758,82 @@ fn runner_reader(
             tracing::warn!(plugin = %name, line = %line, "Rust plugin: undecodable message from runner");
             continue;
         };
-        match msg {
+        let command = match msg {
             RunnerMessage::Loaded { code } => {
                 let _ = loaded_tx.send(code);
+                None
             }
             RunnerMessage::Publish { topic, payload } => {
                 host.bus.publish(name.clone(), topic, decode_payload(&payload));
+                None
             }
             RunnerMessage::Subscribe { topic } => {
                 topics.lock().unwrap_or_else(|e| e.into_inner()).push(topic.clone());
                 host.bus.subscribe(name.clone(), topic, bus_tx.clone());
+                None
             }
-            RunnerMessage::RegisterProcess { pid: sub_pid, name: proc_name } => {
+            RunnerMessage::RegisterProcess {
+                pid: sub_pid,
+                name: proc_name,
+            } => {
                 host.processes.register(sub_pid, proc_name, name.clone());
+                None
             }
             RunnerMessage::UnregisterProcess { pid: sub_pid } => {
                 host.processes.unregister(sub_pid);
+                None
             }
             RunnerMessage::OpenWebview {
                 panel_id,
                 title,
                 url_or_html,
                 is_html,
-            } => {
-                let _ = host.ui_tx.send(UiCommand::OpenWebview {
-                    owner: name.clone(),
-                    panel_id,
-                    title,
-                    url_or_html,
-                    is_html,
-                });
-            }
-            RunnerMessage::RenderPanel { panel_id, title, root } => {
-                let _ = host.ui_tx.send(UiCommand::RenderPanel {
-                    owner: name.clone(),
-                    panel_id,
-                    title,
-                    root,
-                });
-            }
-            RunnerMessage::ClosePanel { panel_id } => {
-                let _ = host.ui_tx.send(UiCommand::ClosePanel {
-                    owner: name.clone(),
-                    panel_id,
-                });
-            }
+            } => Some(UiCommand::OpenWebview {
+                owner: name.clone(),
+                panel_id,
+                title,
+                url_or_html,
+                is_html,
+            }),
+            RunnerMessage::RenderPanel {
+                panel_id,
+                title,
+                root,
+            } => Some(UiCommand::RenderPanel {
+                owner: name.clone(),
+                panel_id,
+                title,
+                root,
+            }),
+            RunnerMessage::ClosePanel { panel_id } => Some(UiCommand::ClosePanel {
+                owner: name.clone(),
+                panel_id,
+            }),
+            RunnerMessage::MenuItem {
+                item_id,
+                label,
+                panel_id,
+            } => Some(UiCommand::MenuItem {
+                owner: name.clone(),
+                item_id,
+                label,
+                panel_id: (!panel_id.is_empty()).then_some(panel_id),
+            }),
             // Host-to-runner messages never arrive in this direction.
-            RunnerMessage::Load { .. } | RunnerMessage::BusEvent { .. } | RunnerMessage::Shutdown => {}
+            RunnerMessage::Load { .. } | RunnerMessage::BusEvent { .. } | RunnerMessage::Shutdown => {
+                None
+            }
+        };
+        if let Some(command) = command {
+            let _ = host.ui_tx.send(command);
         }
     }
 
     let exit_status = child.wait();
     tracing::info!(plugin = %name, pid = pid, status = ?exit_status, "Rust plugin: process exited");
     host.processes.unregister(pid);
-    let _ = host.ui_tx.send(UiCommand::PluginExited { owner: name, pid });
+    let _ = host.ui_tx.send(UiCommand::PluginExited {
+        owner: name,
+        pid,
+    });
 }

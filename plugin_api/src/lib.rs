@@ -64,6 +64,15 @@ pub struct HostApi {
 
     /// Close a panel (native or WebView) previously opened by this plugin.
     pub close_panel: extern "C" fn(ctx: *mut std::ffi::c_void, panel_id: *const c_char),
+
+    /// Add an entry to the host's Window menu. On click the host focuses
+    /// `panel_id` if given, and publishes a click event on [`MENU_TOPIC`].
+    pub register_menu_item: extern "C" fn(
+        ctx: *mut std::ffi::c_void,
+        item_id: *const c_char,
+        label: *const c_char,
+        panel_id: *const c_char,
+    ),
 }
 
 /// Entry point signature that every native Rust plugin DLL/SO must export as `plugin_init`.
@@ -79,6 +88,26 @@ pub type PluginShutdownFn = unsafe extern "C" fn();
 
 /// Prefix of the bus topics carrying UI interaction events.
 pub const UI_EVENT_TOPIC_PREFIX: &str = "ui.event.";
+
+/// Bus topic of plugin menu clicks. Payload: `{"owner": .., "item_id": ..}`.
+pub const MENU_TOPIC: &str = "ui.menu";
+
+/// A menu entry a plugin adds to the host's Window menu.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MenuItem {
+    pub item_id: String,
+    pub label: String,
+    /// Panel to focus when the entry is clicked (may be empty).
+    #[serde(default)]
+    pub panel_id: Option<String>,
+}
+
+/// Click on a plugin menu entry, published on [`MENU_TOPIC`].
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct MenuEvent {
+    pub owner: String,
+    pub item_id: String,
+}
 
 /// Bus topic on which interaction events of `panel_id` are published.
 pub fn ui_event_topic(panel_id: &str) -> String {
@@ -325,6 +354,13 @@ pub enum PythonIpcMessage {
     ClosePanel {
         panel_id: String,
     },
+    /// Add an entry to the host's Window menu.
+    MenuItem {
+        item_id: String,
+        label: String,
+        #[serde(default)]
+        panel_id: String,
+    },
     /// Legacy: plain text panel (rendered as a code block).
     UiText {
         panel_id: String,
@@ -386,4 +422,9 @@ pub enum RunnerMessage {
         root: UiNode,
     },
     ClosePanel { panel_id: String },
+    MenuItem {
+        item_id: String,
+        label: String,
+        panel_id: String,
+    },
 }

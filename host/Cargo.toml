@@ -11,14 +11,15 @@ plugin_api = { path = "../plugin_api" }
 # which looked like random "not responding" freezes.
 # (egui-winit still gets "clipboard" and "links" from eframe itself.)
 eframe = { version = "0.30", default-features = false, features = ["default_fonts", "glow"] }
-egui_dock = "0.15"
+egui_dock = { version = "0.15", features = ["serde"] }
 egui_extras = { version = "0.30", default-features = false }
 sysinfo = "0.33"
 crossbeam-channel = "0.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+bincode = "1.3"
 wry = "0.50"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
-windows-sys = { version = "0.59", features = ["Win32_System_Console", "Win32_Foundation"] }
+windows-sys = { version = "0.59", features = ["Win32_System_Console", "Win32_Foundation", "Win32_System_JobObjects", "Win32_Security", "Win32_System_Threading"] }

@@ -136,6 +136,22 @@ extern "C" fn c_close_panel(_ctx: *mut c_void, panel_id: *const c_char) {
     send(&RunnerMessage::ClosePanel { panel_id });
 }
 
+extern "C" fn c_register_menu_item(
+    _ctx: *mut c_void,
+    item_id: *const c_char,
+    label: *const c_char,
+    panel_id: *const c_char,
+) {
+    let (Some(item_id), Some(label)) = (cstr(item_id), cstr(label)) else {
+        return;
+    };
+    send(&RunnerMessage::MenuItem {
+        item_id,
+        label,
+        panel_id: cstr(panel_id).unwrap_or_default(),
+    });
+}
+
 /// Calls every callback subscribed to `topic`. The list is copied first so a
 /// callback may subscribe or publish without deadlocking on SUBS.
 fn dispatch(sender: &str, topic: &str, payload: &[u8]) {
@@ -195,6 +211,7 @@ fn main() {
         open_webview_panel: c_open_webview_panel,
         render_panel: c_render_panel,
         close_panel: c_close_panel,
+        register_menu_item: c_register_menu_item,
     }));
 
     let mut lib: Option<Library> = None;

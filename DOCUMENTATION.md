@@ -153,7 +153,21 @@ A Python pluginok külön OS processzként indulnak `python -u <script_path>` fo
 ## 4. A Főalkalmazás Funkciói (UI és Rendszerpanelek)
 
 ### 4.1 Dock rendszer és Ablakkezelés
-* **Alapértelmezett elrendezés:** Bal oldalon a `Bus Graph`, `Processes`, `Message Bus` és `Logs` fülek; jobb oldalon (62%-os aránynál kettéosztva) a `Plugins` panel.
+* **Munkaterületek (workspace):** Négy előre beállított elrendezés, amelyek között az **F1–F4** billentyűkkel (vagy a **Workspace** menüből) lehet váltani. A fülsor alatt az állapotsor mutatja az aktuális munkaterületet.
+  | Billentyű | Név | Tartalom |
+  |---|---|---|
+  | `F1` | Overview | Bus Graph, Processes, Message Bus, Logs; jobb oldalon Plugins |
+  | `F2` | Plugins | Plugins; jobb oldalon Processes és Logs |
+  | `F3` | Bus | Bus Graph; jobb oldalon Message Bus |
+  | `F4` | Logs | Logs; jobb oldalon Processes |
+* **Átnevezés:** a **Workspace → Rename current…** menüpont megnyitja a párbeszédablakot. Enter vagy **OK** menti az új nevet, Esc vagy **Cancel** elveti. Az üres név nem menthető. Az új név a mentett elrendezéssel együtt megmarad újraindítás után is, és a munkaterületek sorszáma (`F1`–`F4`) nem változik.
+* Egy panel mindig csak egy munkaterületen található meg: a Window menü és a háttérből érkező frissítések a megfelelő munkaterületre viszik. Új, háttérből érkező panel az **aktív** munkaterületre kerül, az aktív fül nem változik.
+* A WebView panelek csak az aktív munkaterületen láthatók; munkaterület-váltáskor a többi webview automatikusan elrejtődik.
+* **Mentés:** a munkaterületek elrendezése (a fülek sorrendje, a felosztások és az aktív munkaterület) a `workspaces.bin` fájlba kerül, a `host.exe` mellé. A módosításokat legfeljebb 2 másodpercen belül, illetve kilépéskor menti. Újraindításkor ez áll vissza.
+* A plugin-panelek és a WebView-ek tabjai is bekerülnek a mentésbe. Amíg a plugin újra nem indult, a tab „Waiting for plugin…” feliratot mutat; a plugin indulása után ugyanabba a tabba kerül vissza a tartalma.
+* **Plugin-session:** a betöltött pluginek listája a `plugins.session.json` fájlba kerül (a `host.exe` mellé), és a host következő indításakor automatikusan újratöltődik. **Unload** eltávolítja a pluginot a listából; ha a plugin maga áll le (összeomlik, Kilép), a listában marad, és a következő indításkor újra elindul.
+* Windows-on a plugin-folyamatok a host folyamatához vannak kötve (job object): a host bezárásakor vagy összeomlásakor egyikük sem marad futva.
+* Az alapértelmezett elrendezéshez visszatérni a `workspaces.bin` törlésével lehet; a pluginek automatikus indítását a `plugins.session.json` törlésével lehet kikapcsolni (a program újraindítás után újra létrehozza őket).
 * **Átrendezés:** A fülek áthúzhatók, feloszthatók (`split`), és a natív `egui` panelek külön lebegő ablakba is kihúzhatók. (A `WebView2` panelek a főablak HWND gyermekablakai, ezért ezeknél `allowed_in_windows = false`, azaz a főablakon belül dokkolva maradnak.)
 * **Fókuszvédelem:** Amikor egy plugin a háttérből új panelt hoz létre (`ensure_tab`), a tab a fókuszált levélbe kerül a háttérben, de **soha nem váltja át** az éppen nézett aktív fület.
 * **Bezárt plugin-panelek megőrzése:** Ha a felhasználó bezár egy natív plugin-panelt (`PluginPanel`), az bekerül a `dismissed_panels` halmazba; a plugin továbbra is frissítheti a tartalmát, de a tab nem ugrik vissza magától. A felső **`Window`** menüből bármikor visszanyitható és fókuszálható.
@@ -340,6 +354,15 @@ plugin_api = { path = "../../plugin_api" }
 | `open_webview_panel` | `(ctx, panel_id, title, url_or_html, is_html)` — WebView2 panel nyitása URL-lel (`false`) vagy HTML-lel (`true`). |
 | `render_panel` | `(ctx, panel_id, title, ui_json)` — Natív `UiNode` panel létrehozása/frissítése JSON stringből. |
 | `close_panel` | `(ctx, panel_id)` — Adott `panel_id`-jú natív vagy WebView panel bezárása. |
+| `register_menu_item` | `(ctx, item_id, label, panel_id)` — Bejegyzés a host **Window** menüjébe. `panel_id` lehet `NULL`. |
+
+#### Plugin menüpontok (Window menü)
+
+A plugin a `register_menu_item` hívással (Rust) vagy a `menu_item` üzenettel (Python) saját bejegyzést tesz a host **Window** menüjének **Plugin menu** szakaszába. A bejegyzés szövegét és viselkedését a plugin határozza meg:
+
+* Ha a bejegyzéshez `panel_id` tartozik, a host kattintáskor megnyitja/fókuszba teszi a plugin adott paneljét.
+* A host minden kattintást közzétesz a **`ui.menu`** topikon, `{"owner": "<plugin>", "item_id": "<id>"}` payloadtal. A plugin feliratkozhat rá, és tetszőleges műveletet végezhet (például megnyit egy WebView-ablakot, vagy újrarajzolja a paneljét).
+* A bejegyzések a plugin futásáig élnek: unloadnál vagy a plugin folyamatának kilépésekor törlődnek. Újraindításkor a plugin ismét regisztrálja őket.
 
 ### 6.4 Minimális Rust plugin példa
 
@@ -595,6 +618,7 @@ flowchart LR
 | Python → Host | `open_webview` | `panel_id: string`, `title: string`, `url_or_html: string`, `is_html: bool` |
 | Python → Host | `ui_render` | `panel_id: string`, `title: string`, `root: UiNode` |
 | Python → Host | `close_panel` | `panel_id: string` |
+| Python → Host | `menu_item` | `item_id: string`, `label: string`, `panel_id: string` (üres is lehet) |
 | Python → Host | `ui_text` | `panel_id: string`, `text: string` *(legacy)* |
 | Host → Python | `bus_event` | `sender: string`, `topic: string`, `payload: any (JSON)` |
 
@@ -613,3 +637,4 @@ flowchart LR
 | Runner → Host | `open_webview` | `panel_id: string`, `title: string`, `url_or_html: string`, `is_html: bool` |
 | Runner → Host | `render_panel` | `panel_id: string`, `title: string`, `root: UiNode` |
 | Runner → Host | `close_panel` | `panel_id: string` |
+| Runner → Host | `menu_item` | `item_id: string`, `label: string`, `panel_id: string` |

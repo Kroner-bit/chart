@@ -3,6 +3,8 @@ mod logging;
 mod plugin_manager;
 mod process_monitor;
 mod bus_graph;
+mod layout;
+mod session;
 mod ui_kit;
 
 use bus::{BusEvent, MessageBus, HOST_SENDER};
@@ -34,7 +36,7 @@ fn next_tab_uid() -> u64 {
     NEXT_TAB_UID.fetch_add(1, Ordering::Relaxed)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 enum TabContent {
     ProcessMonitor,
     MessageBus,
@@ -59,7 +61,7 @@ impl TabContent {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 struct PanelTab {
     uid: u64,
     content: TabContent,
@@ -74,6 +76,120 @@ impl PanelTab {
     }
 }
 
+/// A named dock layout, switched with its function key (F1-F4).
+struct Workspace {
+    name: String,
+    key: egui::Key,
+    dock: DockState<PanelTab>,
+}
+
+/// Builds a layout: `left` tabs in the main leaf, `right` tabs in a leaf split
+/// off on the right (omitted when `right` is empty).
+fn workspace(name: &str, key: egui::Key, left: Vec<TabContent>, right: Vec<TabContent>) -> Workspace {
+    let mut dock = DockState::new(left.into_iter().map(PanelTab::new).collect());
+    if !right.is_empty() {
+        dock.main_surface_mut().split_right(
+            NodeIndex::root(),
+            0.6,
+            right.into_iter().map(PanelTab::new).collect(),
+        );
+    }
+    Workspace {
+        name: name.to_string(),
+        key,
+        dock,
+    }
+}
+
+/// Adds a tab to the focused leaf of the main surface (or the first leaf),
+/// leaving the active tab unchanged.
+fn add_tab(dock: &mut DockState<PanelTab>, content: TabContent) {
+    let tab = PanelTab::new(content);
+    let main = SurfaceIndex::main();
+    let target = match dock.focused_leaf() {
+        Some((s, n)) if s == main => Some(n),
+        _ => {
+            // Look up the first leaf by node index. The tree's storage order
+            // is not its traversal order, so a position from `iter()` is NOT
+            // a valid NodeIndex (indexing with it crashed on startup).
+            let tree = dock.main_surface();
+            (0..tree.len())
+                .map(NodeIndex)
+                .find(|&n| tree[n].is_leaf())
+        }
+    };
+    if let Some(n) = target {
+        if let Node::Leaf { tabs, .. } = &mut dock.main_surface_mut()[n] {
+            tabs.push(tab);
+            return;
+        }
+    }
+    // Empty layout: there is no view to steal focus from.
+    dock.main_surface_mut().push_to_first_leaf(tab);
+}
+
+fn default_workspaces() -> Vec<Workspace> {
+    vec![
+        workspace(
+            "Overview",
+            egui::Key::F1,
+            vec![
+                TabContent::BusGraph,
+                TabContent::ProcessMonitor,
+                TabContent::MessageBus,
+                TabContent::Logs,
+            ],
+            vec![TabContent::PluginManager],
+        ),
+        workspace(
+            "Plugins",
+            egui::Key::F2,
+            vec![TabContent::PluginManager],
+            vec![TabContent::ProcessMonitor, TabContent::Logs],
+        ),
+        workspace(
+            "Bus",
+            egui::Key::F3,
+            vec![TabContent::BusGraph],
+            vec![TabContent::MessageBus],
+        ),
+        workspace(
+            "Logs",
+            egui::Key::F4,
+            vec![TabContent::Logs],
+            vec![TabContent::ProcessMonitor],
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    #[test]
+    fn add_tab_works_without_a_focused_leaf() {
+        // A fresh layout has no focused leaf. add_tab used to index the tree
+        // with a traversal position, which panicked here.
+        let mut ws = default_workspaces();
+        let before: usize = ws.iter().map(|w| w.dock.iter_all_tabs().count()).sum();
+        add_tab(&mut ws[0].dock, TabContent::MessageBus);
+        let after: usize = ws.iter().map(|w| w.dock.iter_all_tabs().count()).sum();
+        assert_eq!(after, before + 1);
+    }
+
+    #[test]
+    fn add_tab_works_on_a_restored_layout() {
+        // The crash was seen after a restart: a restored layout also starts
+        // with no focused leaf.
+        let bytes = layout::to_bytes(&default_workspaces(), 0).expect("serialise");
+        let (mut ws, _) = layout::apply_bytes(default_workspaces(), &bytes);
+        let before: usize = ws.iter().map(|w| w.dock.iter_all_tabs().count()).sum();
+        add_tab(&mut ws[1].dock, TabContent::Logs);
+        let after: usize = ws.iter().map(|w| w.dock.iter_all_tabs().count()).sum();
+        assert_eq!(after, before + 1);
+    }
+}
+
 /// Content of a plugin-built panel.
 struct PluginPanel {
     owner: String,
@@ -82,7 +198,22 @@ struct PluginPanel {
 }
 
 struct HostApp {
-    dock_state: DockState<PanelTab>,
+    workspaces: Vec<Workspace>,
+    active_ws: usize,
+    /// Last layout written to disk, and when the layout was last checked.
+    last_layout_bytes: Vec<u8>,
+    last_layout_check: Instant,
+    /// A menu, popup or tooltip was open in the last finished frame.
+    overlay_open: bool,
+    /// Open state and draft text of the "Rename workspace" dialog.
+    rename_open: bool,
+    rename_draft: String,
+    /// Menu entries the plugins registered in the Window menu.
+    plugin_menu_items: Vec<(String, plugin_api::MenuItem)>,
+    /// Plugin paths last written to the session file.
+    last_session_json: String,
+    /// Window-menu entry clicked this frame, handled after the menu closes.
+    pending_menu_click: Option<plugin_api::MenuItem>,
     dock_style: egui_dock::Style,
     bus: MessageBus,
     processes: ProcessRegistry,
@@ -154,25 +285,24 @@ impl HostApp {
             });
         }
 
-        let mut dock_state = DockState::new(vec![
-            PanelTab::new(TabContent::BusGraph),
-            PanelTab::new(TabContent::ProcessMonitor),
-            PanelTab::new(TabContent::MessageBus),
-            PanelTab::new(TabContent::Logs),
-        ]);
-        dock_state.main_surface_mut().split_right(
-            NodeIndex::root(),
-            0.62,
-            vec![PanelTab::new(TabContent::PluginManager)],
-        );
 
         // The fixed plugin folder lives next to the executable; create it
         // on first run and list whatever is inside.
+        let (workspaces, active_ws) = layout::apply(default_workspaces());
         let _ = std::fs::create_dir_all(plugin_dir());
         let available_plugins = available_plugins();
 
-        Self {
-            dock_state,
+        let mut app = Self {
+            workspaces,
+            active_ws,
+            last_layout_bytes: Vec::new(),
+            last_layout_check: Instant::now(),
+            overlay_open: false,
+            rename_open: false,
+            rename_draft: String::new(),
+            plugin_menu_items: Vec::new(),
+            last_session_json: String::new(),
+            pending_menu_click: None,
             dock_style,
             bus,
             processes,
@@ -202,21 +332,54 @@ impl HostApp {
             status_msg: String::new(),
             status_seen: String::new(),
             status_at: Instant::now(),
+        };
+
+        // Plugins loaded last time start again with the host.
+        let saved = session::load_default();
+        if !saved.is_empty() {
+            app.plugin_manager.set_autostart(saved);
+            let started = app.plugin_manager.autostart();
+            tracing::info!(started = started, "Plugin session restored");
+        }
+        app
+    }
+
+    /// Writes the layouts and the plugin session to disk when they changed.
+    fn save_layouts(&mut self) {
+        let Some(bytes) = layout::to_bytes(&self.workspaces, self.active_ws) else {
+            return;
+        };
+        if bytes != self.last_layout_bytes {
+            match std::fs::write(layout::layout_path(), &bytes) {
+                Ok(()) => self.last_layout_bytes = bytes,
+                Err(e) => tracing::warn!(error = %e, "Could not save workspace layouts"),
+            }
+        }
+
+        // Plugins loaded this session, for the next start.
+        let paths = self.plugin_manager.autostart_paths();
+        if let Ok(json) = serde_json::to_string(&paths) {
+            if json != self.last_session_json {
+                session::save(&session::session_path(), &paths);
+                self.last_session_json = json;
+            }
         }
     }
 
-    /// Finds the (surface, node, tab) location of the first tab whose content
-    /// matches the predicate, across all surfaces (main + floating windows).
+    /// Finds a tab by content across ALL workspaces: returns the workspace
+    /// index with the surface, node and tab location inside it.
     fn find_tab_by<F: Fn(&TabContent) -> bool>(
         &self,
         pred: F,
-    ) -> Option<(SurfaceIndex, NodeIndex, TabIndex)> {
-        for (si, surface) in self.dock_state.iter_surfaces().enumerate() {
-            for (ni, node) in surface.iter_nodes().enumerate() {
-                if let Node::Leaf { tabs, .. } = node {
-                    for (ti, tab) in tabs.iter().enumerate() {
-                        if pred(&tab.content) {
-                            return Some((SurfaceIndex(si), NodeIndex(ni), TabIndex(ti)));
+    ) -> Option<(usize, SurfaceIndex, NodeIndex, TabIndex)> {
+        for (wi, ws) in self.workspaces.iter().enumerate() {
+            for (si, surface) in ws.dock.iter_surfaces().enumerate() {
+                for (ni, node) in surface.iter_nodes().enumerate() {
+                    if let Node::Leaf { tabs, .. } = node {
+                        for (ti, tab) in tabs.iter().enumerate() {
+                            if pred(&tab.content) {
+                                return Some((wi, SurfaceIndex(si), NodeIndex(ni), TabIndex(ti)));
+                            }
                         }
                     }
                 }
@@ -225,49 +388,50 @@ impl HostApp {
         None
     }
 
-    /// Adds a tab WITHOUT activating or focusing it: background activity must
-    /// never switch the view the user is looking at.
-    fn add_tab_in_background(&mut self, content: TabContent) {
-        let tab = PanelTab::new(content);
-        let main = SurfaceIndex::main();
-        let target = match self.dock_state.focused_leaf() {
-            Some((s, n)) if s == main => Some(n),
-            _ => self
-                .dock_state
-                .main_surface()
-                .iter()
-                .position(|n| n.is_leaf())
-                .map(NodeIndex),
-        };
-        if let Some(n) = target {
-            if let Node::Leaf { tabs, .. } = &mut self.dock_state.main_surface_mut()[n] {
-                tabs.push(tab);
-                return;
-            }
-        }
-        // Empty layout: there is no view to steal focus from.
-        self.dock_state.main_surface_mut().push_to_first_leaf(tab);
+    fn dock(&self) -> &DockState<PanelTab> {
+        &self.workspaces[self.active_ws].dock
     }
 
-    /// Ensures a tab exists (added in the background), never focusing it.
+    fn dock_mut(&mut self) -> &mut DockState<PanelTab> {
+        &mut self.workspaces[self.active_ws].dock
+    }
+
+    /// Makes `ws` the visible workspace.
+    fn switch_workspace(&mut self, ws: usize) {
+        if ws != self.active_ws && ws < self.workspaces.len() {
+            self.active_ws = ws;
+            tracing::info!(workspace = %self.workspaces[ws].name, "UI: workspace switched");
+        }
+    }
+
+    /// Adds a tab WITHOUT activating or focusing it: background activity must
+    /// never switch the view the user is looking at. The tab goes to the
+    /// active workspace.
+    fn add_tab_in_background(&mut self, content: TabContent) {
+        add_tab(self.dock_mut(), content);
+    }
+
+    /// Ensures a tab exists somewhere (any workspace), never focusing it.
     fn ensure_tab(&mut self, content: TabContent, pred: impl Fn(&TabContent) -> bool) {
         if self.find_tab_by(pred).is_none() {
             self.add_tab_in_background(content);
         }
     }
 
-    /// Explicit user request (Window menu): focus the tab, opening it if needed.
+    /// Explicit user request (Window menu): show the tab, switching to its
+    /// workspace if needed, and focus it.
     fn open_or_focus(&mut self, content: TabContent) {
         let probe = content.clone();
         if self.find_tab_by(|c| c == &probe).is_none() {
             self.add_tab_in_background(content);
         }
-        if let Some((surface, node, tab)) = self.find_tab_by(|c| c == &probe) {
-            self.dock_state.set_active_tab((surface, node, tab));
-            self.dock_state.set_focused_node_and_surface((surface, node));
+        if let Some((ws, surface, node, tab)) = self.find_tab_by(|c| c == &probe) {
+            self.active_ws = ws;
+            let dock = self.dock_mut();
+            dock.set_active_tab((surface, node, tab));
+            dock.set_focused_node_and_surface((surface, node));
         }
     }
-
     /// Spawns the UI-thread watchdog. Every 2 seconds it checks whether the
     /// frame counter advanced; if not, it nudges the UI with a repaint request
     /// and checks again. Two consecutive misses (>= 4 s with no frames) means
@@ -377,9 +541,26 @@ impl HostApp {
                     self.close_panels(&owner, None);
                 }
                 UiCommand::PluginExited { owner, pid } => {
+                    self.plugin_menu_items.retain(|(o, _)| o != &owner);
                     if self.plugin_manager.forget(&owner, pid) {
                         self.close_panels(&owner, None);
                     }
+                }
+                UiCommand::MenuItem {
+                    owner,
+                    item_id,
+                    label,
+                    panel_id,
+                } => {
+                    tracing::info!(owner = %owner, item = %item_id, label = %label, "UI: plugin menu item registered");
+                    let item = plugin_api::MenuItem {
+                        item_id,
+                        label,
+                        panel_id,
+                    };
+                    // One entry per (plugin, item id): a restarted plugin replaces its old one.
+                    self.plugin_menu_items.retain(|(o, i)| !(o == &owner && i.item_id == item.item_id));
+                    self.plugin_menu_items.push((owner, item));
                 }
             }
         }
@@ -422,6 +603,8 @@ impl HostApp {
     /// them otherwise. Covers plugin-built panels and WebViews.
     fn close_panels(&mut self, owner: &str, only: Option<&str>) {
         let matches_id = |id: &str| only.map_or(true, |o| o == id);
+        let had_panels = self.plugin_panels.values().any(|p| p.owner == owner)
+            || self.webview_owners.values().any(|o| o == owner);
         let plugin_ids: HashSet<String> = self
             .plugin_panels
             .iter()
@@ -435,16 +618,18 @@ impl HostApp {
             .map(|(id, _)| id.clone())
             .collect();
 
-        for (_, node) in self.dock_state.iter_all_nodes_mut() {
-            if let Node::Leaf { tabs, active, .. } = node {
-                let before = tabs.len();
-                tabs.retain(|t| match &t.content {
-                    TabContent::PluginPanel { panel_id } => !plugin_ids.contains(panel_id),
-                    TabContent::WebView { panel_id, .. } => !webview_ids.contains(panel_id),
-                    _ => true,
-                });
-                if tabs.len() != before && active.0 >= tabs.len() {
-                    *active = TabIndex(tabs.len().saturating_sub(1));
+        for ws in self.workspaces.iter_mut() {
+            for (_, node) in ws.dock.iter_all_nodes_mut() {
+                if let Node::Leaf { tabs, active, .. } = node {
+                    let before = tabs.len();
+                    tabs.retain(|t| match &t.content {
+                        TabContent::PluginPanel { panel_id } => !plugin_ids.contains(panel_id),
+                        TabContent::WebView { panel_id, .. } => !webview_ids.contains(panel_id),
+                        _ => true,
+                    });
+                    if tabs.len() != before && active.0 >= tabs.len() {
+                        *active = TabIndex(tabs.len().saturating_sub(1));
+                    }
                 }
             }
         }
@@ -453,6 +638,10 @@ impl HostApp {
             self.plugin_panels.remove(id);
             self.panel_states.remove(id);
             self.dismissed_panels.remove(id);
+        }
+        // Closing everything of a plugin (unload, exit) drops its menu entries.
+        if only.is_none() && had_panels {
+            self.plugin_menu_items.retain(|(o, _)| o != owner);
         }
         for id in &webview_ids {
             if self.webviews.remove(id).is_some() {
@@ -471,19 +660,42 @@ impl HostApp {
         );
     }
 
+    /// True while any egui menu, popup, dropdown or tooltip is open. Checked
+    /// at the END of a frame, so it reflects what the frame opened.
+    fn any_overlay_open(&self) -> bool {
+        self.overlay_open
+    }
+
+    /// Remembers whether the frame that just finished left a menu open.
+    /// Remembers whether the frame that just finished left a menu open.
+    /// egui draws menus, dropdowns and dialogs on the Foreground and Middle
+    /// layers; tooltips (Tooltip order) are ignored so the WebView does not
+    /// flicker when the pointer rests on a widget.
+    fn note_overlay_state(&mut self, ctx: &egui::Context) {
+        let is_overlay = |l: egui::LayerId| matches!(l.order, egui::Order::Foreground | egui::Order::Middle);
+        let pointer_pos = ctx.input(|i| i.pointer.latest_pos());
+        self.overlay_open = ctx.memory(|m| {
+            m.areas().visible_layer_ids().iter().any(|l| is_overlay(*l))
+                || pointer_pos.and_then(|p| m.layer_id_at(p)).is_some_and(is_overlay)
+        });
+    }
+
     /// Syncs WebView2 child-window visibility with tab visibility: a WebView
     /// is shown only while its tab is the active tab of its leaf, no floating
-    /// dock window exists, and the main window is not being moved/resized
-    /// (native child windows always draw ABOVE the egui surface).
+    /// dock window exists, no menu or dialog is open, and the main window is
+    /// not being moved/resized. The WebView is a native child window and
+    /// always draws ABOVE the egui surface, so it would cover any egui menu.
     fn sync_webview_visibility(&mut self, window_moving: bool) {
-        let any_window = self
-            .dock_state
+        // Only the active workspace can show webviews; the others are hidden.
+        let dock = self.dock();
+        let overlay_open = self.any_overlay_open();
+        let any_window = dock
             .iter_surfaces()
             .any(|s| matches!(s, egui_dock::Surface::Window(_, _)));
 
         let mut visible_ids: HashSet<String> = HashSet::new();
-        if !any_window && !window_moving {
-            for (_, node) in self.dock_state.iter_all_nodes() {
+        if !any_window && !window_moving && !overlay_open {
+            for (_, node) in dock.iter_all_nodes() {
                 if let Node::Leaf { tabs, active, .. } = node {
                     if let Some(tab) = tabs.get(active.0) {
                         if let TabContent::WebView { panel_id, .. } = &tab.content {
@@ -510,7 +722,7 @@ impl HostApp {
     fn cleanup_closed_tabs(&mut self) {
         let mut open_webviews: HashSet<String> = HashSet::new();
         let mut open_panels: HashSet<String> = HashSet::new();
-        for (_, tab) in self.dock_state.iter_all_tabs() {
+        for (_, tab) in self.workspaces.iter().flat_map(|ws| ws.dock.iter_all_tabs()) {
             match &tab.content {
                 TabContent::WebView { panel_id, .. } => {
                     open_webviews.insert(panel_id.clone());
@@ -561,6 +773,27 @@ impl HostApp {
                 egui::menu::bar(ui, |ui| {
                     ui.label(egui::RichText::new("Modular Host").strong().color(color::FG));
                     ui.add_space(12.0);
+                    ui.menu_button("Workspace", |ui| {
+                        ui.set_min_width(200.0);
+                        let active = self.active_ws;
+                        let mut chosen = None;
+                        for (i, ws) in self.workspaces.iter().enumerate() {
+                            let label = format!("F{}   {}", i + 1, ws.name);
+                            if ui.selectable_label(i == active, label).clicked() {
+                                chosen = Some(i);
+                                ui.close_menu();
+                            }
+                        }
+                        if let Some(i) = chosen {
+                            self.switch_workspace(i);
+                        }
+                        ui.separator();
+                        if ui.button("Rename current…").clicked() {
+                            self.rename_draft = self.workspaces[self.active_ws].name.clone();
+                            self.rename_open = true;
+                            ui.close_menu();
+                        }
+                    });
                     ui.menu_button("Window", |ui| {
                         ui.set_min_width(200.0);
                         for content in [
@@ -592,9 +825,79 @@ impl HostApp {
                                 }
                             }
                         }
+                        // Entries the plugins registered themselves.
+                        if !self.plugin_menu_items.is_empty() {
+                            ui.separator();
+                            ui.label(egui::RichText::new("Plugin menu").small().color(color::MUTED));
+                            let mut items = self.plugin_menu_items.clone();
+                            items.sort_by(|a, b| (&a.0, &a.1.label).cmp(&(&b.0, &b.1.label)));
+                            for (owner, item) in items {
+                                if ui.button(format!("{}  ·  {owner}", item.label)).clicked() {
+                                    self.pending_menu_click = Some(item);
+                                    ui.close_menu();
+                                }
+                            }
+                        }
                     });
                 });
             });
+    }
+
+    /// "Rename workspace" dialog. Enter or OK saves a non-empty name.
+    fn rename_dialog(&mut self, ctx: &egui::Context) {
+        if !self.rename_open {
+            return;
+        }
+        let mut close = false;
+        let mut save = false;
+        let mut open = true;
+        egui::Window::new("Rename workspace")
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.rename_draft)
+                        .hint_text("Workspace name")
+                        .margin(egui::Margin::symmetric(8.0, 5.0))
+                        .desired_width(240.0),
+                );
+                if response.lost_focus() {
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        save = true;
+                    } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        close = true;
+                    }
+                }
+                if !response.has_focus() && !response.lost_focus() {
+                    response.request_focus();
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let empty = self.rename_draft.trim().is_empty();
+                    if ui.add_enabled(!empty, egui::Button::new("OK")).clicked() {
+                        save = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if !open {
+            close = true;
+        }
+        if save && !close {
+            let name = self.rename_draft.trim().to_string();
+            if !name.is_empty() {
+                tracing::info!(workspace = %name, "UI: workspace renamed");
+                self.workspaces[self.active_ws].name = name;
+            }
+            close = true;
+        }
+        if close {
+            self.rename_open = false;
+        }
     }
 
     fn status_bar(&self, ctx: &egui::Context) {
@@ -607,6 +910,12 @@ impl HostApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let muted = |t: String| egui::RichText::new(t).small().color(color::MUTED);
+                    ui.label(muted(format!(
+                        "F{} {}",
+                        self.active_ws + 1,
+                        self.workspaces[self.active_ws].name.as_str()
+                    )));
+                    ui.label(muted("·".into()));
                     ui.label(muted(format!("{} plugins loaded", self.plugin_manager.loaded.len())));
                     ui.label(muted("·".into()));
                     ui.label(muted(format!("{} processes", self.processes.list().len())));
@@ -1356,6 +1665,11 @@ impl<'a> AppTabViewer<'a> {
     }
 
     fn show_webview(&mut self, ui: &mut egui::Ui, panel_id: &str) {
+        // A tab restored from the saved layout before its plugin started again.
+        if !self.webviews.contains_key(panel_id) {
+            ui_kit::empty_state(ui, "Waiting for plugin…");
+            return;
+        }
         let rect = ui.available_rect_before_wrap();
         let target = [
             rect.min.x as f64 * self.pixels_per_point as f64,
@@ -1441,7 +1755,43 @@ impl eframe::App for HostApp {
             tracing::info!(focused = has_focus, "Window focus changed");
         }
 
+        // F1-F4 switch workspaces.
+        if let Some(ws) = ctx.input(|i| self.workspaces.iter().position(|w| i.key_pressed(w.key))) {
+            self.switch_workspace(ws);
+        }
+
+        self.rename_dialog(ctx);
         self.menu_bar(ctx);
+
+        // A plugin menu entry was clicked: focus its panel if it names one,
+        // and tell the plugin (it may open or refresh its window).
+        if let Some(item) = self.pending_menu_click.take() {
+            tracing::info!(item = %item.item_id, "UI: plugin menu item clicked");
+            if let Some(panel_id) = item.panel_id.clone() {
+                self.dismissed_panels.remove(&panel_id);
+                if self
+                    .find_tab_by(|c| matches!(c, TabContent::PluginPanel { panel_id: p } if *p == panel_id))
+                    .is_some()
+                {
+                    self.open_or_focus(TabContent::PluginPanel { panel_id });
+                }
+            }
+            if let Some((owner, _)) = self
+                .plugin_menu_items
+                .iter()
+                .find(|(_, i)| i.item_id == item.item_id)
+                .cloned()
+            {
+                let event = plugin_api::MenuEvent {
+                    owner,
+                    item_id: item.item_id,
+                };
+                if let Ok(payload) = serde_json::to_vec(&event) {
+                    self.bus
+                        .publish(HOST_SENDER.to_string(), plugin_api::MENU_TOPIC.to_string(), payload);
+                }
+            }
+        }
         self.status_bar(ctx);
 
         let mut ui_events: Vec<UiEvent> = Vec::new();
@@ -1468,7 +1818,7 @@ impl eframe::App for HostApp {
             pixels_per_point,
         };
 
-        DockArea::new(&mut self.dock_state)
+        DockArea::new(&mut self.workspaces[self.active_ws].dock)
             .style(self.dock_style.clone())
             .show(ctx, &mut viewer);
 
@@ -1483,6 +1833,7 @@ impl eframe::App for HostApp {
             _ => false,
         };
         self.last_window_pos = outer_pos;
+        self.note_overlay_state(ctx);
         self.sync_webview_visibility(window_moving);
 
         let frame_ms = frame_start.elapsed().as_millis() as u64;
@@ -1500,7 +1851,18 @@ impl eframe::App for HostApp {
         }
         tracing::trace!(frame_ms = frame_ms, "UI frame finished");
 
+        // Layouts are saved a few times per second at most, and only on change.
+        if self.last_layout_check.elapsed() >= Duration::from_secs(2) {
+            self.last_layout_check = Instant::now();
+            self.save_layouts();
+        }
+
         ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_layouts();
+        self.plugin_manager.shutdown_all();
     }
 }
 
