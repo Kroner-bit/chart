@@ -7,6 +7,7 @@ pub mod layout;
 pub mod session;
 pub mod logging;
 pub mod process;
+pub mod services;
 
 // Re-exportok a host számára. A binary crate figyelmeztet a fel nem
 // használt re-exportokra, ezért itt explicitly engedélyezzük őket: a mod.rs
@@ -27,3 +28,8 @@ pub use session::{load_default, save as save_session, session_path};
 pub use logging::{init_logging, Logging, LogBridge};
 #[allow(unused_imports)]
 pub use process::{ProcessRegistry, ManagedProcess};
+#[allow(unused_imports)]
+pub use services::{
+    BusSnapshotMsg, EdgeMsg, LoadedView, PluginEntryView, PluginRegistry, ProcessRow,
+    ProcessSnapshot, ServiceHub,
+};

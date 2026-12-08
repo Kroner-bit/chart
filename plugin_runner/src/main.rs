@@ -152,14 +152,15 @@ extern "C" fn c_register_menu_item(
     });
 }
 
-/// Calls every callback subscribed to `topic`. The list is copied first so a
-/// callback may subscribe or publish without deadlocking on SUBS.
+/// Calls every callback subscribed to `topic` (or to the `"*"` wildcard).
+/// The list is copied first so a callback may subscribe or publish without
+/// deadlocking on SUBS.
 fn dispatch(sender: &str, topic: &str, payload: &[u8]) {
     let targets: Vec<(BusCallback, usize)> = SUBS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .filter(|s| s.topic == topic)
+        .filter(|s| s.topic == topic || s.topic == "*")
         .map(|s| (s.callback, s.user_data))
         .collect();
     if targets.is_empty() {
@@ -254,4 +255,39 @@ fn main() {
         }
     }
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    extern "C" fn counting_callback(_user_data: *mut c_void, _sender: *const c_char, _topic: *const c_char, _payload: *const u8, len: usize) {
+        COUNT.fetch_add(1, Ordering::SeqCst);
+        LAST_LEN.store(len, Ordering::SeqCst);
+    }
+
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    static LAST_LEN: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn dispatch_reaches_wildcard_subscribers() {
+        COUNT.store(0, Ordering::SeqCst);
+        SUBS.lock().unwrap_or_else(|e| e.into_inner()).push(Subscription {
+            topic: "*".to_string(),
+            callback: counting_callback,
+            user_data: 0,
+        });
+
+        // Exact-topic subscribers get the event...
+        dispatch("a", "demo.topic", b"{}");
+        assert_eq!(COUNT.load(Ordering::SeqCst), 1);
+
+        // ...and so does the wildcard subscriber on any other topic.
+        dispatch("a", "other.topic", b"12345");
+        assert_eq!(COUNT.load(Ordering::SeqCst), 2);
+        assert_eq!(LAST_LEN.load(Ordering::SeqCst), 5);
+
+        SUBS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 }

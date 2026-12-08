@@ -1,6 +1,6 @@
 [package]
 name = "kroner_ui_kit"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Shared egui theme and UI components (cards, tables, badges, declarative plugin panel renderer) for modular Rust hosts"
 documentation = "https://docs.rs/kroner_ui_kit"
@@ -17,7 +17,7 @@ include = ["src/**/*", "README.md", "CHANGELOG.md", "LICENSE*"]
 egui = "0.30"
 egui_extras = { version = "0.30", default-features = false }
 serde_json = "1.0"
-kroner_plugin_api = { version = "1.0.0", path = "../plugin_api" }
+kroner_plugin_api = { version = "1.1.0", path = "../plugin_api" }
 
 egui_dock = { version = "0.15", optional = true }
 

@@ -1,16 +1,15 @@
-﻿use super::bus::{BusEvent, MessageBus, HOST_SENDER};
+﻿use super::bus::{MessageBus, HOST_SENDER};
 use super::dock::{add_tab, default_workspaces, PanelTab, TabContent, Workspace};
 use super::plugin_host::{available_plugins, plugin_dir, PluginEntry, PluginManager, UiCommand};
 use super::process::ProcessRegistry;
+use super::services::ServiceHub;
 use super::{layout, session};
-use crate::ui_kit::{self, color, Col, PanelState};
-use crate::bus_graph;
+use crate::ui_kit::{self, color, PanelState};
 use crossbeam_channel::{unbounded, Receiver};
 use eframe::egui;
 use egui_dock::{DockArea, DockState, Node, NodeIndex, SurfaceIndex, TabIndex, TabViewer};
-use kroner_plugin_api::{ui_event_topic, ButtonVariant, TextStyle, Tone, UiEvent, UiNode};
+use kroner_plugin_api::{ui_event_topic, UiEvent, UiNode};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -49,11 +48,8 @@ pub struct HostApp {
     bus: MessageBus,
     processes: ProcessRegistry,
     plugin_manager: PluginManager,
+    services: ServiceHub,
     ui_rx: Receiver<UiCommand>,
-    log_rx: Receiver<String>,
-    log_path: PathBuf,
-    log_lines: Vec<String>,
-    bus_logs: Vec<BusEvent>,
     /// panel_id -> plugin panel content
     plugin_panels: HashMap<String, PluginPanel>,
     /// panel_id -> local widget state of the plugin panel
@@ -76,10 +72,6 @@ pub struct HostApp {
     webview_bounds_last: HashMap<String, Instant>,
     window_had_focus: bool,
     available_plugins: Vec<PluginEntry>,
-    bus_topic_input: String,
-    bus_payload_input: String,
-    bus_filter_topic: String,
-    bus_filter_text: String,
     status_msg: String,
     /// Last status text seen, and when it appeared. Status messages expire.
     status_seen: String,
@@ -87,11 +79,12 @@ pub struct HostApp {
 }
 
 impl HostApp {
-    pub fn new(log_rx: Receiver<String>, log_path: PathBuf, dock_style: egui_dock::Style) -> Self {
+    pub fn new(log_rx: Receiver<String>, dock_style: egui_dock::Style) -> Self {
         let bus = MessageBus::new();
         let processes = ProcessRegistry::new();
         let (ui_tx, ui_rx) = unbounded();
         let plugin_manager = PluginManager::new(bus.clone(), processes.clone(), ui_tx);
+        let services = ServiceHub::new(bus.clone(), processes.clone(), log_rx);
 
         // Register the host itself in the process monitor
         processes.register(
@@ -138,11 +131,8 @@ impl HostApp {
             bus,
             processes,
             plugin_manager,
+            services,
             ui_rx,
-            log_rx,
-            log_path,
-            log_lines: Vec::new(),
-            bus_logs: Vec::new(),
             plugin_panels: HashMap::new(),
             panel_states: HashMap::new(),
             dismissed_panels: HashSet::new(),
@@ -156,18 +146,26 @@ impl HostApp {
             webview_bounds_last: HashMap::new(),
             window_had_focus: true,
             available_plugins,
-            bus_topic_input: "demo.topic".to_string(),
-            bus_payload_input: "{\"hello\":\"world\"}".to_string(),
-            bus_filter_topic: String::new(),
-            bus_filter_text: String::new(),
             status_msg: String::new(),
             status_seen: String::new(),
             status_at: Instant::now(),
         };
 
-        // Plugins loaded last time start again with the host.
+        // Plugins loaded last time start again with the host. On the very
+        // first run (no saved session yet) every plugin found in the plugin
+        // folder is started, so a fresh install boots with its panels.
+        let first_run = !session::session_path().exists();
         let saved = session::load_default();
-        if !saved.is_empty() {
+        if first_run {
+            let available = app.available_plugins.clone();
+            tracing::info!(
+                count = available.len(),
+                "First run: starting every plugin found in the plugin folder"
+            );
+            for entry in &available {
+                let _ = app.plugin_manager.load(entry);
+            }
+        } else if !saved.is_empty() {
             app.plugin_manager.set_autostart(saved);
             let started = app.plugin_manager.autostart();
             tracing::info!(started = started, "Plugin session restored");
@@ -295,19 +293,10 @@ impl HostApp {
     }
 
     fn drain_events(&mut self, frame: &eframe::Frame) {
-        while let Ok(line) = self.log_rx.try_recv() {
-            self.log_lines.push(line.trim_end().to_string());
-            if self.log_lines.len() > 2000 {
-                self.log_lines.remove(0);
-            }
-        }
-
-        while let Ok(ev) = self.bus.ui_log_rx.try_recv() {
-            self.bus_logs.push(ev);
-            if self.bus_logs.len() > 300 {
-                self.bus_logs.remove(0);
-            }
-        }
+        // The bus event log has no host-side panel anymore; the Message Bus
+        // plugin reads traffic itself. The channel must still be drained or
+        // it would grow without bound.
+        while self.bus.ui_log_rx.try_recv().is_ok() {}
 
         while let Ok(cmd) = self.ui_rx.try_recv() {
             match cmd {
@@ -317,7 +306,10 @@ impl HostApp {
                     title,
                     root,
                 } => {
-                    tracing::debug!(owner = %owner, panel_id = %panel_id, "UI: RenderPanel command");
+                    // Trace level: this fires on every plugin panel update,
+                    // and a debug line here would feed the log viewer panel
+                    // on every render.
+                    tracing::trace!(owner = %owner, panel_id = %panel_id, "UI: RenderPanel command");
                     let is_new = !self.plugin_panels.contains_key(&panel_id);
                     self.plugin_panels.insert(
                         panel_id.clone(),
@@ -456,7 +448,6 @@ impl HostApp {
                     tabs.retain(|t| match &t.content {
                         TabContent::PluginPanel { panel_id } => !plugin_ids.contains(panel_id),
                         TabContent::WebView { panel_id, .. } => !webview_ids.contains(panel_id),
-                        _ => true,
                     });
                     if tabs.len() != before && active.0 >= tabs.len() {
                         *active = TabIndex(tabs.len().saturating_sub(1));
@@ -560,7 +551,6 @@ impl HostApp {
                 TabContent::PluginPanel { panel_id } => {
                     open_panels.insert(panel_id.clone());
                 }
-                _ => {}
             }
         }
         self.webviews.retain(|id, _| {
@@ -626,18 +616,8 @@ impl HostApp {
                     });
                     ui.menu_button("Window", |ui| {
                         ui.set_min_width(200.0);
-                        for content in [
-                            TabContent::BusGraph,
-                            TabContent::ProcessMonitor,
-                            TabContent::MessageBus,
-                            TabContent::PluginManager,
-                            TabContent::Logs,
-                        ] {
-                            if ui.button(content.system_title()).clicked() {
-                                self.open_or_focus(content);
-                                ui.close_menu();
-                            }
-                        }
+                        // Panels are plugins now: each registers its own entry
+                        // here (plus every open plugin panel is listed below).
                         if !self.plugin_panels.is_empty() {
                             ui.separator();
                             ui.label(egui::RichText::new("Plugin panels").small().color(color::MUTED));
@@ -749,30 +729,16 @@ impl HostApp {
                     ui.label(muted(format!("{} plugins loaded", self.plugin_manager.loaded.len())));
                     ui.label(muted("Â·".into()));
                     ui.label(muted(format!("{} processes", self.processes.list().len())));
-                    ui.label(muted("Â·".into()));
-                    ui.label(muted(format!("{} bus messages", self.bus_logs.len())));
                 });
             });
     }
 }
 
 struct AppTabViewer<'a> {
-    processes: &'a ProcessRegistry,
-    bus: &'a MessageBus,
-    plugin_manager: &'a mut PluginManager,
-    bus_logs: &'a mut Vec<BusEvent>,
     plugin_panels: &'a HashMap<String, PluginPanel>,
     panel_states: &'a mut HashMap<String, PanelState>,
     ui_events: &'a mut Vec<UiEvent>,
     webviews: &'a mut HashMap<String, WebView>,
-    available_plugins: &'a mut Vec<PluginEntry>,
-    bus_topic_input: &'a mut String,
-    bus_payload_input: &'a mut String,
-    bus_filter_topic: &'a mut String,
-    bus_filter_text: &'a mut String,
-    status_msg: &'a mut String,
-    log_lines: &'a mut Vec<String>,
-    log_path: &'a PathBuf,
     webview_rects: &'a mut HashMap<String, [f64; 4]>,
     webview_bounds_last: &'a mut HashMap<String, Instant>,
     pixels_per_point: f32,
@@ -790,12 +756,11 @@ impl<'a> TabViewer for AppTabViewer<'a> {
                 .unwrap_or_else(|| panel_id.clone())
                 .into(),
             TabContent::WebView { title, .. } => title.clone().into(),
-            other => other.system_title().into(),
         }
     }
 
     /// Unique egui Id per tab instance: two tabs with the same title
-    /// (e.g. two Plugin Managers) must never share an Id.
+    /// (e.g. two panels of the same plugin) must never share an Id.
     fn id(&mut self, tab: &mut Self::Tab) -> egui::Id {
         egui::Id::new(("host_tab", tab.uid))
     }
@@ -809,7 +774,7 @@ impl<'a> TabViewer for AppTabViewer<'a> {
     fn scroll_bars(&self, tab: &Self::Tab) -> [bool; 2] {
         match tab.content {
             // These manage their own scrolling / sizing.
-            TabContent::WebView { .. } | TabContent::Logs => [false, false],
+            TabContent::WebView { .. } => [false, false],
             _ => [false, true],
         }
     }
@@ -819,671 +784,13 @@ impl<'a> TabViewer for AppTabViewer<'a> {
         // can't collide.
         let uid = tab.uid;
         ui.push_id(uid, |ui| match &tab.content {
-            TabContent::ProcessMonitor => self.show_process_monitor(ui),
-            TabContent::MessageBus => self.show_message_bus(ui),
-            TabContent::PluginManager => self.show_plugin_manager(ui),
-            TabContent::Logs => self.show_logs(ui),
-            TabContent::BusGraph => self.show_bus_graph(ui),
             TabContent::PluginPanel { panel_id } => self.show_plugin_panel(ui, panel_id),
             TabContent::WebView { panel_id, .. } => self.show_webview(ui, panel_id),
         });
     }
 }
 
-enum RowAction {
-    None,
-    Kill(u32),
-    Unload(PathBuf),
-}
-
-fn status_banner(ui: &mut egui::Ui, msg: &str) {
-    if msg.is_empty() {
-        return;
-    }
-    let tone = if msg.starts_with("Error") {
-        Tone::Danger
-    } else {
-        Tone::Success
-    };
-    ui_kit::banner(ui, msg, tone);
-}
-
 impl<'a> AppTabViewer<'a> {
-    fn unload(&mut self, path: &std::path::Path) {
-        match self.plugin_manager.unload_plugin(path) {
-            Ok(()) => {
-                *self.status_msg = format!(
-                    "Plugin '{}' unloaded",
-                    path.file_stem().unwrap_or_default().to_string_lossy()
-                )
-            }
-            Err(e) => *self.status_msg = format!("Error: {e}"),
-        }
-    }
-
-    fn show_process_monitor(&mut self, ui: &mut egui::Ui) {
-        ui_kit::page_header(ui, "Processes", "Host process, Python plugins and in-process DLL modules");
-        status_banner(ui, self.status_msg);
-
-        struct Row {
-            pid: u32,
-            name: String,
-            parent: String,
-            /// `None` for in-process DLL plugins: the OS cannot attribute
-            /// CPU or memory to a module that shares the host's process.
-            cpu: Option<f32>,
-            ram_kb: Option<u64>,
-            status: String,
-            action: RowAction,
-        }
-        let host_pid = std::process::id();
-        let procs = self.processes.list();
-        // Plugin processes get a proper Unload (shutdown + cleanup); any other
-        // process gets Kill. The host itself has no action.
-        let plugin_paths: HashMap<u32, PathBuf> = self
-            .plugin_manager
-            .loaded
-            .iter()
-            .filter_map(|p| p.pid.map(|pid| (pid, p.path.clone())))
-            .collect();
-        let rows: Vec<Row> = procs
-            .into_iter()
-            .map(|p| {
-                let action = if p.pid == host_pid {
-                    RowAction::None
-                } else if let Some(path) = plugin_paths.get(&p.pid) {
-                    RowAction::Unload(path.clone())
-                } else {
-                    RowAction::Kill(p.pid)
-                };
-                Row {
-                    action,
-                    pid: p.pid,
-                    name: p.name,
-                    parent: p.parent_plugin,
-                    cpu: Some(p.cpu_usage),
-                    ram_kb: Some(p.memory_kb),
-                    status: p.status,
-                }
-            })
-            .collect();
-
-        let mut clicked: Option<usize> = None;
-        ui_kit::card(ui, None, |ui| {
-            ui_kit::data_table(
-                ui,
-                "proc_table",
-                &[
-                    ("PID", Col::Auto(56.0)),
-                    ("NAME", Col::Initial(220.0)),
-                    ("PARENT", Col::Initial(150.0)),
-                    ("CPU", Col::Auto(56.0)),
-                    ("MEMORY", Col::Auto(80.0)),
-                    ("STATUS", Col::Auto(80.0)),
-                    ("", Col::Fill),
-                ],
-                rows.len(),
-                |i, row| {
-                    let r = &rows[i];
-                    row.col(|ui| {
-                        ui_kit::text(ui, r.pid.to_string(), TextStyle::Mono);
-                    });
-                    row.col(|ui| {
-                        ui_kit::text(ui, r.name.clone(), TextStyle::Normal);
-                    });
-                    row.col(|ui| {
-                        ui_kit::text(ui, r.parent.clone(), TextStyle::Muted);
-                    });
-                    row.col(|ui| {
-                        match r.cpu {
-                        Some(c) => ui_kit::text(ui, format!("{c:.1}%"), TextStyle::Normal),
-                        None => ui_kit::text(ui, "in-process", TextStyle::Muted),
-                    };
-                    });
-                    row.col(|ui| {
-                        match r.ram_kb {
-                        Some(kb) => ui_kit::text(ui, format!("{:.1} MB", kb as f64 / 1024.0), TextStyle::Normal),
-                        None => ui_kit::text(ui, "shared", TextStyle::Muted),
-                    };
-                    });
-                    row.col(|ui| {
-                        let (label, tone) = if r.status.contains("Run") {
-                            ("Running", Tone::Success)
-                        } else if r.status == "Exited" {
-                            ("Exited", Tone::Danger)
-                        } else {
-                            (r.status.as_str(), Tone::Neutral)
-                        };
-                        ui_kit::badge(ui, label, tone);
-                    });
-                    row.col(|ui| match &r.action {
-                        RowAction::Kill(_) => {
-                            if ui_kit::button(ui, "Kill", ButtonVariant::Danger).clicked() {
-                                clicked = Some(i);
-                            }
-                        }
-                        RowAction::Unload(_) => {
-                            if ui_kit::button(ui, "Unload", ButtonVariant::Secondary).clicked() {
-                                clicked = Some(i);
-                            }
-                        }
-                        RowAction::None => {}
-                    });
-                },
-            );
-        });
-
-        if let Some(i) = clicked {
-            match &rows[i].action {
-                RowAction::Kill(pid) => {
-                    tracing::info!(pid = *pid, name = %rows[i].name, "UI: Kill button clicked");
-                    self.processes.kill_process(*pid);
-                }
-                RowAction::Unload(path) => {
-                    tracing::info!(plugin = %rows[i].name, "UI: Unload button clicked (process monitor)");
-                    let path = path.clone();
-                    self.unload(&path);
-                }
-                RowAction::None => {}
-            }
-        }
-    }
-
-    fn show_bus_graph(&mut self, ui: &mut egui::Ui) {
-        let snapshot = self.bus.snapshot();
-        bus_graph::show(ui, &snapshot);
-    }
-
-    fn show_message_bus(&mut self, ui: &mut egui::Ui) {
-        ui_kit::page_header(ui, "Message Bus", "Publish messages and inspect traffic between plugins");
-
-        // Collect all known topics (active subscriptions + bus traffic + recent logs).
-        let mut topic_subs: HashMap<String, usize> = self.bus.known_topics().into_iter().collect();
-        for ev in self.bus_logs.iter() {
-            topic_subs.entry(ev.topic.clone()).or_insert(0);
-        }
-        let mut all_topics: Vec<(String, usize)> = topic_subs.into_iter().collect();
-        // Put non-UI-event topics with active subscribers first, then alphabetical.
-        all_topics.sort_by(|a, b| {
-            let a_ui = a.0.starts_with(kroner_plugin_api::UI_EVENT_TOPIC_PREFIX);
-            let b_ui = b.0.starts_with(kroner_plugin_api::UI_EVENT_TOPIC_PREFIX);
-            a_ui.cmp(&b_ui)
-                .then_with(|| (b.1 > 0).cmp(&(a.1 > 0)))
-                .then_with(|| a.0.cmp(&b.0))
-        });
-
-        let mut publish_now = false;
-        ui_kit::card(ui, Some("Publish"), |ui| {
-            ui_kit::text(ui, "Topic", TextStyle::Small);
-            ui.horizontal(|ui| {
-                let picker_w = 155.0;
-                let input_w = (ui.available_width() - picker_w - 8.0).max(120.0);
-                let topic_resp = ui.add(
-                    egui::TextEdit::singleline(self.bus_topic_input)
-                        .hint_text("e.g. demo.topic")
-                        .margin(egui::Margin::symmetric(8.0, 5.0))
-                        .desired_width(input_w),
-                );
-                if topic_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    publish_now = true;
-                }
-
-                egui::ComboBox::from_id_salt("bus_topic_picker")
-                    .width(picker_w)
-                    .selected_text("Pick topicâ€¦")
-                    .show_ui(ui, |ui| {
-                        if all_topics.is_empty() {
-                            ui_kit::text(ui, "No active topics yet", TextStyle::Muted);
-                        } else {
-                            for (topic, subs) in &all_topics {
-                                let label = if *subs > 0 {
-                                    format!("{topic}  ({subs} sub)")
-                                } else {
-                                    topic.clone()
-                                };
-                                if ui
-                                    .selectable_label(self.bus_topic_input == topic, label)
-                                    .clicked()
-                                {
-                                    *self.bus_topic_input = topic.clone();
-                                }
-                            }
-                        }
-                    });
-            });
-
-            // Quick-select chips for the most relevant topics.
-            if !all_topics.is_empty() {
-                ui.add_space(2.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
-                    for (topic, subs) in all_topics.iter().take(10) {
-                        let selected = self.bus_topic_input == topic;
-                        let border = if selected {
-                            color::ACCENT
-                        } else if *subs > 0 {
-                            color::INFO.gamma_multiply(0.7)
-                        } else {
-                            color::LINE
-                        };
-                        let fill = if selected {
-                            color::ACCENT.gamma_multiply(0.22)
-                        } else {
-                            color::BG
-                        };
-                        let text_color = if selected { color::ACCENT } else { color::FG };
-                        let chip_label = if *subs > 0 {
-                            format!("{topic} ({subs})")
-                        } else {
-                            topic.clone()
-                        };
-                        let btn = egui::Button::new(
-                            egui::RichText::new(chip_label).size(11.5).color(text_color),
-                        )
-                        .fill(fill)
-                        .stroke(egui::Stroke::new(1.0_f32, border))
-                        .rounding(0.0);
-                        if ui.add(btn).clicked() {
-                            *self.bus_topic_input = topic.clone();
-                        }
-                    }
-                });
-            }
-
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui_kit::text(ui, "Payload (JSON or text)", TextStyle::Small);
-                let trimmed = self.bus_payload_input.trim();
-                if !trimmed.is_empty() {
-                    if serde_json::from_str::<serde_json::Value>(trimmed).is_ok() {
-                        ui_kit::badge(ui, "JSON", Tone::Success);
-                    } else if trimmed.starts_with('{') || trimmed.starts_with('[') {
-                        ui_kit::badge(ui, "Invalid JSON", Tone::Warning);
-                    } else {
-                        ui_kit::badge(ui, "Text", Tone::Neutral);
-                    }
-                }
-            });
-            let payload_resp = ui.add(
-                egui::TextEdit::singleline(self.bus_payload_input)
-                    .font(egui::TextStyle::Monospace)
-                    .hint_text("{\"key\": \"value\"}")
-                    .margin(egui::Margin::symmetric(8.0, 5.0))
-                    .desired_width(ui.available_width()),
-            );
-            if payload_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                publish_now = true;
-            }
-
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                if ui_kit::button(ui, "Publish", ButtonVariant::Primary).clicked() {
-                    publish_now = true;
-                }
-                if ui_kit::button(ui, "{}", ButtonVariant::Secondary)
-                    .on_hover_text("Insert empty JSON object")
-                    .clicked()
-                {
-                    *self.bus_payload_input = "{}".to_string();
-                }
-                if ui_kit::button(ui, "Clear", ButtonVariant::Ghost).clicked() {
-                    self.bus_payload_input.clear();
-                }
-            });
-        });
-
-        if publish_now && !self.bus_topic_input.trim().is_empty() {
-            self.bus.publish(
-                HOST_SENDER.to_string(),
-                self.bus_topic_input.trim().to_string(),
-                self.bus_payload_input.as_bytes().to_vec(),
-            );
-        }
-
-        ui.add_space(4.0);
-
-        let topic_needle = self.bus_filter_topic.as_str();
-        let text_needle = self.bus_filter_text.trim().to_lowercase();
-        let filtered_indices: Vec<usize> = self
-            .bus_logs
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, ev)| topic_needle.is_empty() || ev.topic == topic_needle)
-            .filter(|(_, ev)| {
-                if text_needle.is_empty() {
-                    return true;
-                }
-                ev.sender.to_lowercase().contains(&text_needle)
-                    || ev.topic.to_lowercase().contains(&text_needle)
-                    || String::from_utf8_lossy(&ev.payload)
-                        .to_lowercase()
-                        .contains(&text_needle)
-            })
-            .map(|(idx, _)| idx)
-            .collect();
-
-        let title = if filtered_indices.len() == self.bus_logs.len() {
-            format!("Recent messages ({})", self.bus_logs.len())
-        } else {
-            format!(
-                "Recent messages ({}/{})",
-                filtered_indices.len(),
-                self.bus_logs.len()
-            )
-        };
-
-        let mut clear_logs = false;
-        let mut reuse_msg: Option<(String, String)> = None;
-        let mut resend_msg: Option<(String, Vec<u8>)> = None;
-
-        ui_kit::card_with_actions(
-            ui,
-            &title,
-            |ui| {
-                if ui_kit::button(ui, "Clear", ButtonVariant::Ghost).clicked() {
-                    clear_logs = true;
-                }
-                ui.add(
-                    egui::TextEdit::singleline(self.bus_filter_text)
-                        .hint_text("Filterâ€¦")
-                        .margin(egui::Margin::symmetric(6.0, 3.0))
-                        .desired_width(130.0),
-                );
-                let filter_label = if self.bus_filter_topic.is_empty() {
-                    "All topics".to_string()
-                } else {
-                    self.bus_filter_topic.clone()
-                };
-                egui::ComboBox::from_id_salt("bus_log_topic_filter")
-                    .width(150.0)
-                    .selected_text(filter_label)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            self.bus_filter_topic,
-                            String::new(),
-                            "All topics",
-                        );
-                        for (topic, _) in &all_topics {
-                            ui.selectable_value(
-                                self.bus_filter_topic,
-                                topic.clone(),
-                                topic.as_str(),
-                            );
-                        }
-                    });
-            },
-            |ui| {
-                if filtered_indices.is_empty() {
-                    let msg = if self.bus_logs.is_empty() {
-                        "No messages yet."
-                    } else {
-                        "No messages match the current filter."
-                    };
-                    ui_kit::empty_state(ui, msg);
-                    return;
-                }
-                let logs = &*self.bus_logs;
-                ui_kit::data_table(
-                    ui,
-                    "bus_table",
-                    &[
-                        ("SENDER", Col::Initial(120.0)),
-                        ("TOPIC", Col::Initial(160.0)),
-                        ("PAYLOAD", Col::Fill),
-                        ("", Col::Auto(110.0)),
-                    ],
-                    filtered_indices.len(),
-                    |i, row| {
-                        let ev = &logs[filtered_indices[i]];
-                        row.col(|ui| {
-                            ui_kit::text(ui, ev.sender.clone(), TextStyle::Muted);
-                        });
-                        row.col(|ui| {
-                            if ui
-                                .add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&ev.topic).color(color::ACCENT),
-                                    )
-                                    .sense(egui::Sense::click())
-                                    .truncate(),
-                                )
-                                .on_hover_text("Click to select topic")
-                                .clicked()
-                            {
-                                *self.bus_topic_input = ev.topic.clone();
-                            }
-                        });
-                        row.col(|ui| {
-                            ui_kit::text(ui, String::from_utf8_lossy(&ev.payload), TextStyle::Mono);
-                        });
-                        row.col(|ui| {
-                            if ui_kit::button(ui, "Use", ButtonVariant::Ghost)
-                                .on_hover_text("Copy topic and payload to Publish")
-                                .clicked()
-                            {
-                                reuse_msg = Some((
-                                    ev.topic.clone(),
-                                    String::from_utf8_lossy(&ev.payload).into_owned(),
-                                ));
-                            }
-                            if ui_kit::button(ui, "Resend", ButtonVariant::Secondary)
-                                .on_hover_text("Publish this message again")
-                                .clicked()
-                            {
-                                resend_msg = Some((ev.topic.clone(), ev.payload.clone()));
-                            }
-                        });
-                    },
-                );
-            },
-        );
-
-        if clear_logs {
-            self.bus_logs.clear();
-        }
-        if let Some((topic, payload)) = reuse_msg {
-            *self.bus_topic_input = topic;
-            *self.bus_payload_input = payload;
-        }
-        if let Some((topic, payload)) = resend_msg {
-            self.bus.publish(HOST_SENDER.to_string(), topic, payload);
-        }
-    }
-
-    fn show_plugin_manager(&mut self, ui: &mut egui::Ui) {
-        ui_kit::page_header(ui, "Plugins", "");
-        ui.horizontal(|ui| {
-            ui_kit::text(ui, "Folder", TextStyle::Small);
-            ui_kit::text(ui, plugin_dir().to_string_lossy(), TextStyle::Mono);
-        });
-        ui.add_space(2.0);
-        status_banner(ui, self.status_msg);
-
-        // Available plugins
-        let entries = self.available_plugins.clone();
-        let mut load: Option<PluginEntry> = None;
-        let mut refresh = false;
-        ui_kit::card_with_actions(
-            ui,
-            &format!("Available ({})", entries.len()),
-            |ui| {
-                if ui_kit::button(ui, "Refresh", ButtonVariant::Ghost).clicked() {
-                    refresh = true;
-                }
-            },
-            |ui| {
-                if entries.is_empty() {
-                    ui_kit::empty_state(ui, "No plugins found. Put .dll / .so / .py files into the plugin folder.");
-                    return;
-                }
-                ui_kit::data_table(
-                    ui,
-                    "available_table",
-                    &[
-                        ("TYPE", Col::Auto(82.0)),
-                        ("NAME", Col::Initial(150.0)),
-                        ("", Col::Fill),
-                    ],
-                    entries.len(),
-                    |i, row| {
-                        let e = &entries[i];
-                        row.col(|ui| {
-                            plugin_type_badge(ui, e.is_python);
-                        });
-                        row.col(|ui| {
-                            ui_kit::text(ui, e.name.clone(), TextStyle::Strong)
-                                .on_hover_text(e.path.to_string_lossy());
-                        });
-                        row.col(|ui| {
-                            if self.plugin_manager.is_loaded(&e.path) {
-                                ui_kit::badge(ui, "Loaded", Tone::Success);
-                            } else if self.plugin_manager.is_pending(&e.path) {
-                                ui_kit::badge(ui, "Starting", Tone::Warning);
-                            } else if ui_kit::button(ui, "Load", ButtonVariant::Primary).clicked() {
-                                load = Some(e.clone());
-                            }
-                        });
-                    },
-                );
-            },
-        );
-        if refresh {
-            tracing::info!("UI: refreshing plugin list from folder");
-            *self.available_plugins = available_plugins();
-            self.status_msg.clear();
-        }
-        if let Some(entry) = load {
-            tracing::info!(plugin = %entry.name, path = %entry.path.display(), "UI: Load button clicked");
-            match self.plugin_manager.load(&entry) {
-                Ok(()) => *self.status_msg = format!("Starting '{}'...", entry.name),
-                Err(e) => *self.status_msg = format!("Error: {e}"),
-            }
-        }
-
-        ui.add_space(4.0);
-
-        // Loaded plugins
-        let loaded = self.plugin_manager.loaded.clone();
-        let mut unload: Option<PathBuf> = None;
-        ui_kit::card(ui, Some(&format!("Loaded ({})", loaded.len())), |ui| {
-            if loaded.is_empty() {
-                ui_kit::empty_state(ui, "Nothing loaded yet.");
-                return;
-            }
-            ui_kit::data_table(
-                ui,
-                "loaded_table",
-                &[
-                    ("TYPE", Col::Auto(82.0)),
-                    ("NAME", Col::Initial(150.0)),
-                    ("DETAILS", Col::Initial(160.0)),
-                    ("", Col::Fill),
-                ],
-                loaded.len(),
-                |i, row| {
-                    let p = &loaded[i];
-                    row.col(|ui| {
-                        plugin_type_badge(ui, p.is_python);
-                    });
-                    row.col(|ui| {
-                        ui_kit::text(ui, p.name.clone(), TextStyle::Strong)
-                            .on_hover_text(p.path.to_string_lossy());
-                    });
-                    row.col(|ui| {
-                        let topics = p.topics.lock().map(|t| t.clone()).unwrap_or_default();
-                        let pid = p.pid.map(|pid| format!("pid {pid}")).unwrap_or_default();
-                        let details = if topics.is_empty() {
-                            pid
-                        } else {
-                            format!("{pid}  Â·  topics: {}", topics.join(", "))
-                        };
-                        ui_kit::text(ui, details, TextStyle::Muted);
-                    });
-                    row.col(|ui| {
-                        if ui_kit::button(ui, "Unload", ButtonVariant::Danger).clicked() {
-                            unload = Some(p.path.clone());
-                        }
-                    });
-                },
-            );
-        });
-        if let Some(path) = unload {
-            tracing::info!(path = %path.display(), "UI: Unload button clicked");
-            self.unload(&path);
-        }
-    }
-
-    fn show_logs(&mut self, ui: &mut egui::Ui) {
-        let debug_id = egui::Id::new("logs_show_debug");
-        let filter_id = egui::Id::new("logs_filter");
-        let mut show_debug = ui.ctx().data(|d| d.get_temp::<bool>(debug_id).unwrap_or(true));
-        let mut filter = ui
-            .ctx()
-            .data(|d| d.get_temp::<String>(filter_id).unwrap_or_default());
-
-        ui_kit::page_header(ui, "Logs", "");
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut filter)
-                    .hint_text("Filterâ€¦")
-                    .margin(egui::Margin::symmetric(8.0, 5.0))
-                    .desired_width(200.0),
-            );
-            ui.checkbox(&mut show_debug, "Debug / trace");
-            if ui_kit::button(ui, "Open file", ButtonVariant::Secondary)
-                .on_hover_text(self.log_path.to_string_lossy())
-                .clicked()
-            {
-                let path = self.log_path.to_string_lossy().to_string();
-                tracing::info!(path = %path, "UI: opening log file in default editor");
-                let _ = std::process::Command::new("cmd")
-                    .args(["/C", "start", "", &path])
-                    .spawn();
-            }
-            if ui_kit::button(ui, "Clear view", ButtonVariant::Ghost).clicked() {
-                self.log_lines.clear();
-            }
-        });
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(debug_id, show_debug);
-            d.insert_temp(filter_id, filter.clone());
-        });
-        ui.add_space(4.0);
-
-        let needle = filter.to_lowercase();
-        let visible: Vec<&String> = self
-            .log_lines
-            .iter()
-            .filter(|l| show_debug || !(l.contains(" DEBUG ") || l.contains(" TRACE ")))
-            .filter(|l| needle.is_empty() || l.to_lowercase().contains(&needle))
-            .collect();
-
-        egui::Frame::none()
-            .fill(color::BG)
-            .stroke(egui::Stroke::new(1.0_f32, color::BORDER))
-            .rounding(0.0)
-            .inner_margin(egui::Margin::same(8.0))
-            .show(ui, |ui| {
-                let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .stick_to_bottom(true)
-                    .show_rows(ui, row_h, visible.len(), |ui, range| {
-                        for line in &visible[range] {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(line.as_str())
-                                        .monospace()
-                                        .color(classify_log_line(line)),
-                                )
-                                .truncate(),
-                            );
-                        }
-                    });
-            });
-    }
-
     fn show_plugin_panel(&mut self, ui: &mut egui::Ui, panel_id: &str) {
         match self.plugin_panels.get(panel_id) {
             Some(panel) => {
@@ -1534,14 +841,6 @@ impl<'a> AppTabViewer<'a> {
     }
 }
 
-fn plugin_type_badge(ui: &mut egui::Ui, is_python: bool) {
-    if is_python {
-        ui_kit::type_chip(ui, "Python", color::INFO);
-    } else {
-        ui_kit::type_chip(ui, "Rust", color::ACCENT);
-    }
-}
-
 impl eframe::App for HostApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let frame_start = Instant::now();
@@ -1578,6 +877,11 @@ impl eframe::App for HostApp {
             self.status_msg.clear();
             self.status_seen.clear();
         }
+
+        // Host services: log feed, snapshots and plugin request topics.
+        let status = self.status_msg.clone();
+        self.services
+            .run(&mut self.plugin_manager, &mut self.available_plugins, &status);
 
         let has_focus = ctx.input(|i| i.focused);
         if has_focus != self.window_had_focus {
@@ -1627,22 +931,10 @@ impl eframe::App for HostApp {
         let mut ui_events: Vec<UiEvent> = Vec::new();
         let pixels_per_point = ctx.pixels_per_point();
         let mut viewer = AppTabViewer {
-            processes: &self.processes,
-            bus: &self.bus,
-            plugin_manager: &mut self.plugin_manager,
-            bus_logs: &mut self.bus_logs,
             plugin_panels: &self.plugin_panels,
             panel_states: &mut self.panel_states,
             ui_events: &mut ui_events,
             webviews: &mut self.webviews,
-            available_plugins: &mut self.available_plugins,
-            bus_topic_input: &mut self.bus_topic_input,
-            bus_payload_input: &mut self.bus_payload_input,
-            bus_filter_topic: &mut self.bus_filter_topic,
-            bus_filter_text: &mut self.bus_filter_text,
-            status_msg: &mut self.status_msg,
-            log_lines: &mut self.log_lines,
-            log_path: &self.log_path,
             webview_rects: &mut self.webview_rects,
             webview_bounds_last: &mut self.webview_bounds_last,
             pixels_per_point,
@@ -1693,20 +985,5 @@ impl eframe::App for HostApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_layouts();
         self.plugin_manager.shutdown_all();
-    }
-}
-
-/// Maps a raw log line to a display colour based on its level marker.
-fn classify_log_line(line: &str) -> egui::Color32 {
-    if line.contains(" ERROR ") {
-        color::ERROR
-    } else if line.contains(" WARN ") {
-        color::WARNING
-    } else if line.contains(" DEBUG ") {
-        color::INFO
-    } else if line.contains(" TRACE ") {
-        color::TEXT_MUTED
-    } else {
-        color::FG
     }
 }

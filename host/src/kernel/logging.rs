@@ -1,13 +1,29 @@
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 use tracing_subscriber::fmt::MakeWriter;
+
+/// True while a log line is being published on the bus (`log.line`). The
+/// logging bridge suppresses feeding the channel during that window, so the
+/// bus's own log lines (e.g. "Bus: publish") never feed back into the feed.
+static BUS_FEED_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Host-internal: see [`BUS_FEED_ACTIVE`].
+pub fn set_bus_feed_active(active: bool) {
+    BUS_FEED_ACTIVE.store(active, Ordering::SeqCst);
+}
+
+fn bus_feed_active() -> bool {
+    BUS_FEED_ACTIVE.load(Ordering::SeqCst)
+}
 
 /// Bridges each formatted log chunk to three sinks at once:
 /// 1. stdout (visible when launched from a terminal),
 /// 2. the log file on disk,
-/// 3. a channel consumed live by the in-app Logs panel.
+/// 3. a channel the kernel forwards to the `log.line` bus topic, from where
+///    the log viewer plugin feeds the Logs panel.
 ///
 /// Both stdout and the file go through `tracing_appender`'s non-blocking
 /// workers. This is critical on Windows: when the console window has an
@@ -27,7 +43,9 @@ impl Write for LogBridge {
         // Neither sink can block the calling thread.
         let _ = self.stdout.write_all(buf);
         let _ = self.file.write_all(buf);
-        let _ = self.tx.send(String::from_utf8_lossy(buf).into_owned());
+        if !bus_feed_active() {
+            let _ = self.tx.send(String::from_utf8_lossy(buf).into_owned());
+        }
         Ok(buf.len())
     }
 

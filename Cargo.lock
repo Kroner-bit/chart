@@ -195,6 +195,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "bus_graph"
+version = "1.0.0"
+dependencies = [
+ "kroner_plugin_api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "bus_inspector"
+version = "1.0.0"
+dependencies = [
+ "kroner_plugin_api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1719,7 +1737,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kroner_plugin_api"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64",
  "serde",
@@ -1728,7 +1746,7 @@ dependencies = [
 
 [[package]]
 name = "kroner_plugin_runner"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "kroner_plugin_api",
  "libloading",
@@ -1738,7 +1756,7 @@ dependencies = [
 
 [[package]]
 name = "kroner_ui_kit"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "egui",
  "egui_dock",
@@ -1832,6 +1850,13 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "log_viewer"
+version = "1.0.0"
+dependencies = [
+ "kroner_plugin_api",
+]
 
 [[package]]
 name = "mac"
@@ -2567,6 +2592,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
+name = "plugin_manager_ui"
+version = "1.0.0"
+dependencies = [
+ "kroner_plugin_api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2701,6 +2735,15 @@ dependencies = [
  "quote",
  "syn 2.0.119",
  "version_check",
+]
+
+[[package]]
+name = "process_explorer"
+version = "1.0.0"
+dependencies = [
+ "kroner_plugin_api",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4015,6 +4058,15 @@ dependencies = [
  "thiserror 2.0.21",
  "windows 0.60.0",
  "windows-core 0.60.1",
+]
+
+[[package]]
+name = "webview_host"
+version = "1.0.0"
+dependencies = [
+ "kroner_plugin_api",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

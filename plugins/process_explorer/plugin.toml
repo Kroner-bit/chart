@@ -1,0 +1,20 @@
+name = "process_explorer"
+version = "1.0.0"
+description = "Process Monitor: process table with filter, Kill and plugin Unload"
+author = "Chart Team"
+license = "MIT"
+
+[capabilities]
+bus_publish = ["process.kill", "plugin.unload"]
+bus_subscribe = ["process.snapshot", "ui.event.process_explorer_panel"]
+webview = false
+process_spawn = false
+filesystem = []
+network = []
+
+[ui]
+default_workspace = "Overview"
+default_panel = "Processes"
+
+[dependencies]
+plugin_api = "1.1"

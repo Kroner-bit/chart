@@ -236,11 +236,75 @@ pub enum UiNode {
     Code {
         text: String,
     },
+    /// Interactive table: like [`UiNode::Table`], but rows may carry action
+    /// buttons and a stable row key. Clicking an action button emits a `click`
+    /// event whose `widget_id` is the action id and whose `value` is the row
+    /// `key` (or the row index when no key was given).
+    RichTable {
+        columns: Vec<String>,
+        rows: Vec<RichRow>,
+    },
+    /// Virtualized, colour-coded log view. Stick-to-bottom, only the visible
+    /// lines are drawn, so large buffers stay smooth.
+    LogView {
+        lines: Vec<LogLine>,
+    },
+    /// Three-column bus graph (publishers -> topics -> subscribers), drawn
+    /// with plain egui painting. Column order minimises crossing links.
+    BusGraph {
+        edges: Vec<BusEdge>,
+        /// (subscriber, topic) pairs.
+        #[serde(default)]
+        subscriptions: Vec<(String, String)>,
+    },
     Separator,
     Spacer {
         #[serde(default)]
         size: Option<f32>,
     },
+}
+
+/// One action button inside a [`RichRow`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RichAction {
+    /// Widget id of the emitted `click` event.
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub variant: ButtonVariant,
+}
+
+/// One row of a [`UiNode::RichTable`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RichRow {
+    /// Plain text cells, one per column.
+    pub cells: Vec<String>,
+    /// Action buttons shown at the end of the row.
+    #[serde(default)]
+    pub actions: Vec<RichAction>,
+    /// Stable row identifier delivered in click events. Without it the row
+    /// index is delivered instead.
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+/// One colour-classified line of a [`UiNode::LogView`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LogLine {
+    pub text: String,
+    #[serde(default)]
+    pub tone: Tone,
+}
+
+/// One traffic edge of a [`UiNode::BusGraph`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BusEdge {
+    pub sender: String,
+    pub topic: String,
+    pub messages: u64,
+    pub bytes: u64,
+    pub msgs_per_sec: f64,
+    pub bytes_per_sec: f64,
 }
 
 impl UiNode {
@@ -271,6 +335,13 @@ impl UiNode {
             style: TextStyle::Muted,
         }
     }
+    /// A [`UiNode::Label`] with an explicit [`TextStyle`].
+    pub fn styled(text: impl Into<String>, style: TextStyle) -> Self {
+        Self::Label {
+            text: text.into(),
+            style,
+        }
+    }
     pub fn badge(text: impl Into<String>, tone: Tone) -> Self {
         Self::Badge {
             text: text.into(),
@@ -296,6 +367,75 @@ impl UiNode {
     }
     pub fn code(text: impl Into<String>) -> Self {
         Self::Code { text: text.into() }
+    }
+    /// Interactive table. `rows` are `(cells, key, actions)` tuples.
+    pub fn rich_table(columns: Vec<String>, rows: Vec<RichRow>) -> Self {
+        Self::RichTable { columns, rows }
+    }
+    pub fn log_view(lines: Vec<LogLine>) -> Self {
+        Self::LogView { lines }
+    }
+    pub fn bus_graph(edges: Vec<BusEdge>, subscriptions: Vec<(String, String)>) -> Self {
+        Self::BusGraph { edges, subscriptions }
+    }
+}
+
+impl RichRow {
+    /// A row with cells and a stable key, without action buttons.
+    pub fn new(cells: Vec<String>, key: impl Into<String>) -> Self {
+        Self {
+            cells,
+            actions: Vec::new(),
+            key: Some(key.into()),
+        }
+    }
+    /// A row with cells, a stable key and action buttons.
+    pub fn with_actions(
+        cells: Vec<String>,
+        key: impl Into<String>,
+        actions: Vec<RichAction>,
+    ) -> Self {
+        Self {
+            cells,
+            actions,
+            key: Some(key.into()),
+        }
+    }
+    pub fn action(id: impl Into<String>, label: impl Into<String>, variant: ButtonVariant) -> RichAction {
+        RichAction {
+            id: id.into(),
+            label: label.into(),
+            variant,
+        }
+    }
+}
+
+impl LogLine {
+    pub fn new(text: impl Into<String>, tone: Tone) -> Self {
+        Self {
+            text: text.into(),
+            tone,
+        }
+    }
+}
+
+impl BusEdge {
+    pub fn new(
+        sender: impl Into<String>,
+        topic: impl Into<String>,
+        messages: u64,
+        bytes: u64,
+        msgs_per_sec: f64,
+        bytes_per_sec: f64,
+    ) -> Self {
+        Self {
+            sender: sender.into(),
+            topic: topic.into(),
+            messages,
+            bytes,
+            msgs_per_sec,
+            bytes_per_sec,
+        }
     }
 }
 
@@ -427,4 +567,231 @@ pub enum RunnerMessage {
         label: String,
         panel_id: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rich_table_round_trip() {
+        let node = UiNode::rich_table(
+            vec!["PID".into(), "NAME".into(), "".into()],
+            vec![RichRow::with_actions(
+                vec!["123".into(), "Rust: demo".into()],
+                "123",
+                vec![RichRow::action("kill", "Kill", ButtonVariant::Danger)],
+            )],
+        );
+        let json = serde_json::to_string(&node).unwrap();
+        assert_eq!(json, "{\"type\":\"rich_table\",\"columns\":[\"PID\",\"NAME\",\"\"],\"rows\":[{\"cells\":[\"123\",\"Rust: demo\"],\"actions\":[{\"id\":\"kill\",\"label\":\"Kill\",\"variant\":\"danger\"}],\"key\":\"123\"}]}");
+        let back: UiNode = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, node);
+    }
+
+    #[test]
+    fn log_view_and_bus_graph_round_trip() {
+        let log = UiNode::log_view(vec![LogLine::new("started", Tone::Success)]);
+        let back: UiNode = serde_json::from_str(&serde_json::to_string(&log).unwrap()).unwrap();
+        assert_eq!(back, log);
+
+        let graph = UiNode::bus_graph(
+            vec![BusEdge::new("a", "t", 3, 30, 1.0, 10.0)],
+            vec![("b".into(), "t".into())],
+        );
+        let back: UiNode = serde_json::from_str(&serde_json::to_string(&graph).unwrap()).unwrap();
+        assert_eq!(back, graph);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Plugin-side convenience helpers (`support` feature)
+// ---------------------------------------------------------------------------
+
+/// Convenience layer for native Rust plugins: stores the [`HostApi`] pointer
+/// received in `plugin_init` and exposes safe, string-based wrappers for every
+/// host call, plus a `render_loop` helper for re-rendering a panel when state
+/// changes. Purely additive - the C ABI itself is unchanged.
+pub mod support {
+    use super::{HostApi, UiEvent, UiNode};
+    use std::ffi::{c_char, c_void, CStr, CString};
+    use std::sync::atomic::{AtomicPtr, Ordering};
+    use std::time::Duration;
+
+    static API: AtomicPtr<HostApi> = AtomicPtr::new(std::ptr::null_mut());
+
+    /// Stores the host API pointer handed to `plugin_init`. Returns false when
+    /// the pointer is null (the plugin should return a non-zero error code).
+    pub fn init(api: *const HostApi) -> bool {
+        if api.is_null() {
+            return false;
+        }
+        API.store(api as *mut HostApi, Ordering::SeqCst);
+        true
+    }
+
+    /// Runs `f` with the stored host API. `None` before `init` (or after the
+    /// host gave a null pointer).
+    pub fn with<R>(f: impl FnOnce(&HostApi) -> R) -> Option<R> {
+        let ptr = API.load(Ordering::SeqCst);
+        if ptr.is_null() {
+            return None;
+        }
+        Some(f(unsafe { &*ptr }))
+    }
+
+    fn cstring(s: &str) -> Option<CString> {
+        CString::new(s).ok()
+    }
+
+    /// Publishes a JSON-serialised payload on `topic`.
+    pub fn publish<T: serde::Serialize>(topic: &str, payload: &T) {
+        let Ok(bytes) = serde_json::to_vec(payload) else {
+            return;
+        };
+        publish_raw(topic, &bytes);
+    }
+
+    /// Publishes raw bytes on `topic`.
+    pub fn publish_raw(topic: &str, bytes: &[u8]) {
+        let Some(api_topic) = cstring(topic) else { return };
+        with(|api| {
+            (api.publish)(
+                api.host_ctx,
+                std::ptr::null(), // the host attributes the message to this plugin
+                api_topic.as_ptr(),
+                bytes.as_ptr(),
+                bytes.len(),
+            );
+        });
+    }
+
+    /// Publishes a plain UTF-8 text payload on `topic`.
+    pub fn publish_text(topic: &str, text: &str) {
+        publish_raw(topic, text.as_bytes());
+    }
+
+    /// Subscribes `callback` to `topic`.
+    pub fn subscribe(
+        topic: &str,
+        callback: extern "C" fn(
+            user_data: *mut c_void,
+            sender: *const c_char,
+            topic: *const c_char,
+            payload: *const u8,
+            payload_len: usize,
+        ),
+        user_data: *mut c_void,
+    ) {
+        let Some(api_topic) = cstring(topic) else { return };
+        with(|api| {
+            (api.subscribe)(api.host_ctx, api_topic.as_ptr(), callback, user_data);
+        });
+    }
+
+    /// Renders (or updates) a panel from a [`UiNode`] tree.
+    pub fn render(panel_id: &str, title: &str, root: &UiNode) {
+        let (Some(id), Some(title), Some(json)) = (
+            cstring(panel_id),
+            cstring(title),
+            cstring(&serde_json::to_string(root).unwrap_or_default()),
+        ) else {
+            return;
+        };
+        with(|api| {
+            (api.render_panel)(api.host_ctx, id.as_ptr(), title.as_ptr(), json.as_ptr());
+        });
+    }
+
+    /// Adds an entry to the host's Window menu. With `panel_id` the host
+    /// focuses that panel on click AND publishes a click event on
+    /// [`MENU_TOPIC`]; without it only the event is published.
+    pub fn register_menu(item_id: &str, label: &str, panel_id: Option<&str>) {
+        let (Some(id), Some(label)) = (cstring(item_id), cstring(label)) else {
+            return;
+        };
+        let panel = panel_id.and_then(cstring);
+        with(|api| {
+            let panel_ptr = panel.as_ref().map_or(std::ptr::null(), |p| p.as_ptr());
+            (api.register_menu_item)(api.host_ctx, id.as_ptr(), label.as_ptr(), panel_ptr);
+        });
+    }
+
+    /// Opens (or reuses) a WebView2 panel in the host's dock.
+    pub fn open_webview(panel_id: &str, title: &str, url_or_html: &str, is_html: bool) {
+        let (Some(id), Some(title), Some(content)) = (
+            cstring(panel_id),
+            cstring(title),
+            cstring(url_or_html),
+        ) else {
+            return;
+        };
+        with(|api| {
+            (api.open_webview_panel)(
+                api.host_ctx,
+                id.as_ptr(),
+                title.as_ptr(),
+                content.as_ptr(),
+                is_html,
+            );
+        });
+    }
+
+    /// Registers a spawned process in the host's Process Monitor.
+    pub fn register_process(pid: u32, name: &str) {
+        let Some(name) = cstring(name) else { return };
+        with(|api| {
+            (api.register_process)(
+                api.host_ctx,
+                pid,
+                name.as_ptr(),
+                std::ptr::null(),
+            );
+        });
+    }
+
+    /// Unregisters a process from the host's Process Monitor.
+    pub fn unregister_process(pid: u32) {
+        with(|api| (api.unregister_process)(api.host_ctx, pid));
+    }
+
+    /// Closes a panel previously opened by this plugin.
+    pub fn close_panel(panel_id: &str) {
+        let Some(id) = cstring(panel_id) else { return };
+        with(|api| (api.close_panel)(api.host_ctx, id.as_ptr()));
+    }
+
+    /// Decodes a bus payload as a [`UiEvent`] (the payload of
+    /// `ui.event.<panel_id>` topics).
+    pub fn decode_event(payload: &[u8]) -> Option<UiEvent> {
+        serde_json::from_slice(payload).ok()
+    }
+
+    /// Re-reads the topic/payload from a bus event callback's raw arguments.
+    pub fn event_topic(topic_ptr: *const c_char) -> Option<String> {
+        if topic_ptr.is_null() {
+            return None;
+        }
+        Some(unsafe { CStr::from_ptr(topic_ptr) }.to_string_lossy().into_owned())
+    }
+
+    /// Copies a bus event payload into an owned buffer.
+    pub fn event_payload(payload: *const u8, len: usize) -> Vec<u8> {
+        if payload.is_null() || len == 0 {
+            return Vec::new();
+        }
+        unsafe { std::slice::from_raw_parts(payload, len) }.to_vec()
+    }
+
+    /// Calls `tick` every `period` on a background thread until `tick`
+    /// returns false. Use it to re-render a panel when its state changed:
+    /// the callback checks a dirty flag, renders and returns true.
+    pub fn render_loop(period: Duration, mut tick: impl FnMut() -> bool + Send + 'static) {
+        std::thread::spawn(move || loop {
+            std::thread::sleep(period);
+            if !tick() {
+                break;
+            }
+        });
+    }
 }

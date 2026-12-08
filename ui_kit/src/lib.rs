@@ -6,10 +6,11 @@ use egui::{
     self, Align, Color32, Label, Layout, Margin, Response, RichText, Rounding, Stroke, Ui,
 };
 use egui_extras::{Column, TableBuilder};
-use kroner_plugin_api::{ButtonVariant, TextStyle, Tone, UiEvent, UiNode};
+use kroner_plugin_api::{ButtonVariant, LogLine, RichRow, TextStyle, Tone, UiEvent, UiNode};
 use std::collections::HashMap;
 use std::hash::Hash;
 
+pub mod bus_graph;
 pub mod color {
     use egui::Color32;
 
@@ -424,6 +425,46 @@ pub fn code_block(ui: &mut Ui, text: &str) {
         });
 }
 
+/// Log tone colours: normal lines stay bright, levels get their colour.
+fn log_tone_color(tone: Tone) -> Color32 {
+    match tone {
+        Tone::Neutral => FG,
+        Tone::Accent => INFO,
+        Tone::Success => SUCCESS,
+        Tone::Warning => WARNING,
+        Tone::Danger => ERROR,
+    }
+}
+
+/// Virtualized log view: stick-to-bottom, only visible rows are painted, so
+/// large buffers stay smooth. [`UiNode::LogView`] renderer.
+fn log_view(ui: &mut Ui, lines: &[LogLine]) {
+    egui::Frame::none()
+        .fill(BG)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .rounding(RADIUS)
+        .inner_margin(Margin::same(8.0))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .stick_to_bottom(true)
+                .show_rows(ui, row_h, lines.len(), |ui, range| {
+                    for line in &lines[range] {
+                        ui.add(
+                            Label::new(
+                                RichText::new(line.text.as_str())
+                                    .monospace()
+                                    .color(log_tone_color(line.tone)),
+                            )
+                            .truncate(),
+                        );
+                    }
+                });
+        });
+}
+
 // ---------------------------------------------------------------------------
 // Plugin UI renderer
 // ---------------------------------------------------------------------------
@@ -469,6 +510,48 @@ impl Renderer<'_> {
             widget_id: widget_id.to_string(),
             kind: kind.to_string(),
             value,
+        });
+    }
+
+    /// Interactive table: text cells plus per-row action buttons. A click
+    /// emits `click` with the action id as widget id and the row key (or row
+    /// index) as value.
+    fn rich_table(&mut self, ui: &mut Ui, columns: &[String], rows: &[RichRow]) {
+        // Action button columns: every row must feed the same number of
+        // table columns, so the header reserves the widest action count and
+        // shorter rows fill the gap with empty cells.
+        let max_actions = rows.iter().map(|r| r.actions.len()).max().unwrap_or(0);
+        let mut headers: Vec<(&str, Col)> = columns
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let col = if i + 1 == columns.len() { Col::Fill } else { Col::Auto(60.0) };
+                (c.as_str(), col)
+            })
+            .collect();
+        for _ in 0..max_actions {
+            headers.push(("", Col::Auto(90.0)));
+        }
+        data_table(ui, "plugin_rich_table", &headers, rows.len(), |i, row| {
+            let r = &rows[i];
+            for c in 0..columns.len() {
+                let cell = r.cells.get(c).cloned().unwrap_or_default();
+                row.col(|ui| {
+                    text(ui, cell, TextStyle::Normal);
+                });
+            }
+            for a in 0..max_actions {
+                row.col(|ui| {
+                    let Some(action) = r.actions.get(a) else { return };
+                    if button(ui, &action.label, action.variant).clicked() {
+                        let value = match &r.key {
+                            Some(key) => serde_json::Value::String(key.clone()),
+                            None => serde_json::json!(i),
+                        };
+                        self.emit(&action.id, "click", value);
+                    }
+                });
+            }
         });
     }
 
@@ -634,6 +717,15 @@ impl Renderer<'_> {
                 });
             }
             UiNode::Code { text } => code_block(ui, text),
+            UiNode::RichTable { columns, rows } => {
+                self.rich_table(ui, columns, rows);
+            }
+            UiNode::LogView { lines } => {
+                log_view(ui, lines);
+            }
+            UiNode::BusGraph { edges, subscriptions } => {
+                bus_graph::show(ui, edges, subscriptions);
+            }
             UiNode::Separator => {
                 ui.separator();
             }

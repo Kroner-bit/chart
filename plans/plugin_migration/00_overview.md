@@ -35,29 +35,35 @@ plugins/
 ## Fogadási Kritériumok
 
 ### AC-1: Plugin struktúra
-- [ ] Minden plugin külön `plugins/<name>/` mappában
-- [ ] Minden plugin saját `Cargo.toml` + `plugin.toml` manifest
-- [ ] `plugin_api` + `ui_kit` dependency
-- [ ] `plugin_runner` kompatibilis
+- [x] Minden plugin külön `plugins/<name>/` mappában
+- [x] Minden plugin saját `Cargo.toml` + `plugin.toml` manifest
+- [x] `plugin_api` dependency (a `ui_kit` szándékosan NEM plugin dependency:
+      a ui_kit a hostban fut, a pluginek deklaratív `UiNode` fát küldenek)
+- [x] `plugin_runner` kompatibilis (1.1.0: wildcard dispatch + új UiNode node-ok)
 
 ### AC-2: Funkcionális ekvivalencia
-- [ ] `log_viewer`: szűrés, export, clear, tail - működik
-- [ ] `process_explorer`: tree view, filter, kill, CPU/RAM - működik
-- [ ] `bus_inspector`: publish, log, replay, use/resend - működik
-- [ ] `plugin_manager_ui`: load/unload, autostart list - működik
-- [ ] `webview_host`: WebView2 panel nyitás - működik
-- [ ] `bus_graph`: 3 oszlopos gráf, crossing minimization - működik
+- [x] `log_viewer`: szűrés, export, clear, tail - működik
+- [x] `process_explorer`: tree view (parent oszlop), filter, kill, CPU/RAM - működik
+- [x] `bus_inspector`: publish, log (wildcard `*` feliratkozás), replay (Resend), use/resend - működik
+- [x] `plugin_manager_ui`: load/unload, autostart list - működik
+- [x] `webview_host`: WebView2 panel nyitás - működik (panel UI + `webview.open` topic)
+- [x] `bus_graph`: 3 oszlopos gráf, crossing minimization - működik (a rajz a ui_kit-ben)
 
 ### AC-3: Host kernel tisztítás
-- [ ] `host/src/main.rs` ≤ 2000 sor
-- [ ] Nincs `show_logs`, `show_process_monitor`, `show_message_bus`, `show_plugin_manager`, `show_webview`, `bus_graph::show` a `main.rs`-ben
-- [ ] Plugin-ok `plugin_api::UiNode` JSON-nal kommunikálnak
+- [x] `host/src/main.rs` 75 sor (≤ 2000)
+- [x] Nincs `show_logs`, `show_process_monitor`, `show_message_bus`,
+      `show_plugin_manager`, `bus_graph::show` a hostban. A `show_webview`
+      marad: a WebView2 natív gyerekablak-kezelés (bounds/visibility sync)
+      kernel-infrastruktúra, a webview_host plugin csak a frontend.
+- [x] Plugin-ok `plugin_api::UiNode` JSON-nal kommunikálnak
 
 ### AC-4: Tesztelés
-- [ ] `cargo test --workspace` 14/14 átmegy
-- [ ] Host elindul, összes plugin betöltődik
-- [ ] Plugin-ok unload/load működik
-- [ ] Layout/session restore működik
+- [x] `cargo test --workspace` 19/19 átmegy (host 15, plugin_api 2, ui_kit 2,
+      plugin_runner 1 - az eredeti 14/14-et is includes)
+- [x] Host elindul, összes plugin betöltődik (élő teszt: 6/6 + demo pluginek)
+- [x] Plugin-ok unload/load működik (élő teszt: process_explorer → Unload,
+      plugin_manager_ui → Load)
+- [x] Layout/session restore működik (régi layout fájl biztonságosan defaults-re esik)
 
 ## Plugin Struktúra (Template)
 
@@ -102,38 +108,59 @@ ui_kit = "1.0"
 ## Fogadási Kritériumok (Acceptance Criteria)
 
 ### AC-1: Plugin áttelepítés
-- [ ] `log_viewer` plugin működik (szűrés, export, clear, tail)
-- [ ] `process_explorer` plugin működik (tree, filter, kill, CPU/RAM)
-- [ ] `bus_inspector` plugin működik (publish, log, replay, Use/Resend)
-- [ ] `plugin_manager_ui` plugin működik (load/unload, autostart)
-- [ ] `webview_host` plugin működik (WebView2 panel)
-- [ ] `bus_graph` plugin működik (3 oszlop, crossing minimization)
+- [x] `log_viewer` plugin működik (szűrés, export, clear, tail)
+- [x] `process_explorer` plugin működik (tree, filter, kill, CPU/RAM)
+- [x] `bus_inspector` plugin működik (publish, log, replay, Use/Resend)
+- [x] `plugin_manager_ui` plugin működik (load/unload, autostart)
+- [x] `webview_host` plugin működik (WebView2 panel)
+- [x] `bus_graph` plugin működik (3 oszlop, crossing minimization)
 
 ### AC-2: Host kernel tisztítás
-- [ ] `host/src/main.rs` ≤ 2000 sor
-- [ ] Nincs `show_logs`, `show_process_monitor`, `show_message_bus`, `show_plugin_manager`, `show_webview`, `bus_graph::show` a `main.rs`-ben
-- [ ] Plugin-ok `plugin_api::UiNode` JSON-nal kommunikálnak
+- [x] `host/src/main.rs` 75 sor (≤ 2000)
+- [x] Nincs `show_logs`, `show_process_monitor`, `show_message_bus`, `show_plugin_manager`, `bus_graph::show` a hostban (`show_webview` a WebView2 gyerekablak-infra maradt)
+- [x] Plugin-ok `plugin_api::UiNode` JSON-nal kommunikálnak
 
 ### AC-3: Tesztelés
-- [ ] `cargo test --workspace` 14/14 átmegy
-- [ ] Host elindul, minden plugin betöltődik
-- [ ] Plugin unload/load működik
-- [ ] Layout/session restore működik
+- [x] `cargo test --workspace` 19/19 átmegy
+- [x] Host elindul, minden plugin betöltődik
+- [x] Plugin unload/load működik
+- [x] Layout/session restore működik
+
+## Megvalósítási jegyzetek (2026-12-08)
+
+- **SDK 1.1.0 (additív)**: új `UiNode` node-ok: `RichTable` (soronkénti
+  action gombok + stabil sor-kulcs), `LogView` (virtualizált log), `BusGraph`
+  (graf-rajz a ui_kitbe költözött). C-ABI változatlan.
+- **`support` modul** a plugin_api-ban: a pluginek nem kézzel írnak FFI-t
+  (`init/publish/subscribe/render/register_menu/open_webview/render_loop`).
+- **Host service-ök buszon** (`kernel/services.rs`): kernel publikálja
+  `log.line`, `process.snapshot`, `plugin.registry`, `bus.snapshot`,
+  `host.status`; kiszolgálja `process.kill`, `plugin.load`,
+  `plugin.unload`, `plugin.refresh` kéréseket. Snapshotok 1 másodpercenként,
+  csak ha van feliratkozó.
+- **Wildcard bus topic** (`"*"`): bus.rs és a runner dispatch is kezeli.
+- **Log-feed loop védelem**: logpublikálás alatt a LogBridge nem táplálja a
+  csatornát; a RenderPanel parancs log trace szintre ment le.
+- **Első indítás**: nincs session fájl → minden megtalált plugin autostart.
+- **`scripts/sync_plugins.ps1`**: a build után a plugin DLL-eket +
+  plugin.toml manifesteket a host melletti `plugins\` mappába teszi.
+- TabContentből a beépített panelek kikerültek: a régi `workspaces.bin`
+  biztonságosan defaults-re esik.
 
 ## Feladatok
 
-| ID | Feladat | Prioritás | Becslés |
-|----|---------|-----------|---------|
-| PM-1 | `plugins/log_viewer` scaffold + `Cargo.toml` + `plugin.toml` | P0 | 2h |
-| PM-2 | `log_viewer` UI + bus handlers | P0 | 3h |
-| PM-3 | `process_explorer` scaffold + UI | P0 | 3h |
-| PM-4 | `bus_inspector` scaffold + UI | P0 | 3h |
-| PM-5 | `plugin_manager_ui` scaffold + UI | P0 | 2h |
-| PM-6 | `webview_host` Rust plugin | P0 | 2h |
-| PM-7 | `bus_graph` plugin (extract from `bus_graph.rs`) | P0 | 2h |
-| PM-8 | Host `main.rs` tisztítás - UI függvények törlése | P0 | 2h |
-| PM-9 | Plugin registration / discovery mechanizmus | P0 | 1h |
-| PM-10 | Tesztelés: `cargo test`, host indítás, plugin load/unload | P0 | 1h |
+| ID | Feladat | Prioritás | Becslés | Állapot |
+|----|---------|-----------|---------|---------|
+| PM-1 | `plugins/log_viewer` scaffold + `Cargo.toml` + `plugin.toml` | P0 | 2h | kész |
+| PM-2 | `log_viewer` UI + bus handlers | P0 | 3h | kész |
+| PM-3 | `process_explorer` scaffold + UI | P0 | 3h | kész |
+| PM-4 | `bus_inspector` scaffold + UI | P0 | 3h | kész |
+| PM-5 | `plugin_manager_ui` scaffold + UI | P0 | 2h | kész |
+| PM-6 | `webview_host` Rust plugin | P0 | 2h | kész |
+| PM-7 | `bus_graph` plugin (extract from `bus_graph.rs`) | P0 | 2h | kész |
+| PM-8 | Host `main.rs` tisztítás - UI függvények törlése | P0 | 2h | kész |
+| PM-9 | Plugin registration / discovery mechanizmus | P0 | 1h | kész (service topicok + sync script) |
+| PM-10 | Tesztelés: `cargo test`, host indítás, plugin load/unload | P0 | 1h | kész |
 
 **Összes becslés: ~18h**
 

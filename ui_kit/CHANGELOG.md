@@ -4,6 +4,16 @@ All notable changes to `kroner_ui_kit` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-08
+
+### Added
+- `render_plugin_ui` now renders the new plugin_api 1.1 nodes:
+  - `RichTable` - table rows with action buttons (clicks reported as events),
+  - `LogView` - virtualized, colour-coded, stick-to-bottom log view,
+  - `BusGraph` - three-column bus graph canvas with crossing-minimised
+    column ordering (moved here from the chart host so plugins can draw it).
+- `fmt_bytes` / `fmt_rate` helpers (public, used by plugins showing rates).
+
 ## [1.0.0] - 2026-12-08
 
 First stable, published release. Extracted from the chart host

@@ -1,0 +1,20 @@
+name = "log_viewer"
+version = "1.0.0"
+description = "Logs panel: live log feed with filtering, export, clear and tail"
+author = "Chart Team"
+license = "MIT"
+
+[capabilities]
+bus_publish = ["log_viewer.status"]
+bus_subscribe = ["log.line", "ui.event.log_viewer_panel"]
+webview = false
+process_spawn = true
+filesystem = ["read:logs", "write:logs"]
+network = []
+
+[ui]
+default_workspace = "Overview"
+default_panel = "Logs"
+
+[dependencies]
+plugin_api = "1.1"

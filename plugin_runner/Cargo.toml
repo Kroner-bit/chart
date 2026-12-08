@@ -1,6 +1,6 @@
 [package]
 name = "kroner_plugin_runner"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Runs a native Rust plugin DLL in its own process, isolated from the host (crash-safe plugin sandbox with localhost JSON IPC)"
 documentation = "https://docs.rs/kroner_plugin_runner"
@@ -18,7 +18,7 @@ name = "plugin_runner"
 path = "src/main.rs"
 
 [dependencies]
-kroner_plugin_api = { version = "1.0.0", path = "../plugin_api" }
+kroner_plugin_api = { version = "1.1.0", path = "../plugin_api" }
 libloading = "0.8"
 serde_json = "1.0"
 

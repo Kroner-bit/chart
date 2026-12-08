@@ -171,17 +171,30 @@ A Python pluginok külön OS processzként indulnak `python -u <script_path>` fo
 * **Átrendezés:** A fülek áthúzhatók, feloszthatók (`split`), és a natív `egui` panelek külön lebegő ablakba is kihúzhatók. (A `WebView2` panelek a főablak HWND gyermekablakai, ezért ezeknél `allowed_in_windows = false`, azaz a főablakon belül dokkolva maradnak.)
 * **Fókuszvédelem:** Amikor egy plugin a háttérből új panelt hoz létre (`ensure_tab`), a tab a fókuszált levélbe kerül a háttérben, de **soha nem váltja át** az éppen nézett aktív fület.
 * **Bezárt plugin-panelek megőrzése:** Ha a felhasználó bezár egy natív plugin-panelt (`PluginPanel`), az bekerül a `dismissed_panels` halmazba; a plugin továbbra is frissítheti a tartalmát, de a tab nem ugrik vissza magától. A felső **`Window`** menüből bármikor visszanyitható és fókuszálható.
-* **Alsó állapotsor:** Folyamatosan mutatja a betöltött pluginok számát, az aktív folyamatok számát és a busz naplózott üzeneteinek darabszámát.
+* **Alsó állapotsor:** Folyamatosan mutatja a betöltött pluginok számát és az aktív folyamatok számát.
 
-### 4.2 A 5 Beépített Rendszerpanel
+### 4.2 A Rendszerpanelek — Mostantól Pluginekként
 
-| Panel | Funkció | Technikai részletek (`host/src/`) |
+A korábban a hostba épített 5 rendszerpanel a **plugin migráció** (Phase 3) óta
+külön plugin folyamatban él a `plugins/` mappában. A host kernel ezeknek csak
+adatot szolgáltat: a `kernel/services.rs` a buszon publikálja a snapshotokat
+(`log.line`, `process.snapshot`, `plugin.registry`, `bus.snapshot`,
+`host.status`), és kiszolgálja a kéréseket (`process.kill`, `plugin.load`,
+`plugin.unload`, `plugin.refresh`). A busz `"*"` wildcard topicja minden
+üzenetet láthatóvá tesz.
+
+| Panel | Plugin | Forrás |
 | :--- | :--- | :--- |
-| **Bus Graph** | Vizuális forgalmi térkép és adatsebesség-táblázat | [bus_graph.rs](host/src/bus_graph.rs) |
-| **Processes** | Valós idejű folyamatfigyelő és leállító | [process_monitor.rs](host/src/process_monitor.rs) |
-| **Message Bus** | Manuális üzenetküldő és legutóbbi üzenetek | [bus.rs](host/src/bus.rs), [main.rs](host/src/main.rs) |
-| **Plugins** | Plugin mappa tallózása, betöltés és eltávolítás | [plugin_manager.rs](host/src/plugin_manager.rs) |
-| **Logs** | Valós idejű, szűrhető, színezett diagnosztikai napló | [logging.rs](host/src/logging.rs) |
+| **Bus Graph** | `plugins/bus_graph` | gráf-rajz: `ui_kit/src/bus_graph.rs` |
+| **Processes** | `plugins/process_explorer` | kérés: `process.kill`, `plugin.unload` |
+| **Message Bus** | `plugins/bus_inspector` | wildcard (`*`) feliratkozás + publish |
+| **Plugins** | `plugins/plugin_manager_ui` | kérések: `plugin.load`, `plugin.unload`, `plugin.refresh` |
+| **Logs** | `plugins/log_viewer` | `log.line` feed + export |
+| **Web View** | `plugins/webview_host` | `webview.open` topic / panel UI |
+
+A WebView2 natív gyerekablakok kezelése (létrehozás, bounds/visibility sync)
+kernel-infrastruktúra marad (`kernel/app.rs`); a `webview_host` plugin erre
+épülő frontend.
 
 #### Bus Graph (Adatforgalmi gráf)
 Három oszlopban jeleníti meg a busz topológiáját:
@@ -270,24 +283,33 @@ app_dir/
 ├── logs/
 │   └── chart-host.log    # Automatikusan létrejövő naplófájl
 └── plugins/              # Ide kerülnek a .dll / .so / .py pluginok
-    ├── rust_plugin.dll
-    └── plugin.py
+    ├── log_viewer.dll          # Beépített panelpluginek
+    ├── process_explorer.dll
+    ├── bus_inspector.dll
+    ├── plugin_manager_ui.dll
+    ├── webview_host.dll
+    ├── bus_graph.dll
+    ├── rust_plugin.dll         # Példa plugin
+    └── plugin.py               # Példa Python plugin
 ```
 
 Példa pluginok bemásolása debug build után:
 ```powershell
-mkdir target\debug\plugins -Force
-copy target\debug\rust_plugin.dll target\debug\plugins\
+powershell -ExecutionPolicy Bypass -File scripts\sync_plugins.ps1
 copy examples\py_plugin\plugin.py target\debug\plugins\
 .\target\debug\host.exe
 ```
+
+> **Első indítás:** ha még nincs `plugins.session.json`, a host minden
+> megtalált plugint automatikusan betölt — a friss telepítés azonnal
+> működő panelekkel indul.
 
 ### 5.3 Naplózás és `RUST_LOG`
 
 A naplózás (`host/src/logging.rs`) három célba ír egyszerre nem-blokkoló módon (`tracing_appender::non_blocking`):
 1. `logs\chart-host.log` (hozzáfűzve, törlés nélkül).
 2. `stdout` (terminálból indítva).
-3. A beépített **Logs** panel.
+3. A **Logs** panel (`log_viewer` plugin), amely a kernel `log.line` topicját figyeli.
 
 > **Windows stabilitási védelem:** A host induláskor letiltja a konzolablak *QuickEdit* módját (`disable_console_quick_edit`), és az összes `stdout` írást háttérszálon végzi, hogy egy véletlen egérkijelölés a parancssorban soha ne tudja megfagyasztani a grafikus felületet.
 

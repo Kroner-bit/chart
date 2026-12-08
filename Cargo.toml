@@ -6,6 +6,12 @@ members = [
     "host",
     "examples/rust_plugin",
     "plugin_runner",
+    "plugins/log_viewer",
+    "plugins/process_explorer",
+    "plugins/bus_inspector",
+    "plugins/plugin_manager_ui",
+    "plugins/webview_host",
+    "plugins/bus_graph",
 ]
 
 # Release profile shared by the whole workspace. Note: for a published

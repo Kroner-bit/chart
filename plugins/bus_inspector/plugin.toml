@@ -1,0 +1,20 @@
+name = "bus_inspector"
+version = "1.0.0"
+description = "Message Bus panel: publish messages, inspect traffic, Use/Resend"
+author = "Chart Team"
+license = "MIT"
+
+[capabilities]
+bus_publish = ["*"]
+bus_subscribe = ["*", "ui.event.bus_inspector_panel"]
+webview = false
+process_spawn = false
+filesystem = []
+network = []
+
+[ui]
+default_workspace = "Bus"
+default_panel = "Message Bus"
+
+[dependencies]
+plugin_api = "1.1"

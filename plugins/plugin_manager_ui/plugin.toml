@@ -1,0 +1,20 @@
+name = "plugin_manager_ui"
+version = "1.0.0"
+description = "Plugin Manager UI: available/loaded plugin tables, load/unload, autostart list"
+author = "Chart Team"
+license = "MIT"
+
+[capabilities]
+bus_publish = ["plugin.load", "plugin.unload", "plugin.refresh"]
+bus_subscribe = ["plugin.registry", "host.status", "ui.event.plugin_manager_panel"]
+webview = false
+process_spawn = false
+filesystem = []
+network = []
+
+[ui]
+default_workspace = "Plugins"
+default_panel = "Plugins"
+
+[dependencies]
+plugin_api = "1.1"

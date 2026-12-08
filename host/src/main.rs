@@ -5,7 +5,6 @@
 //! the app lifecycle itself. This file only wires them together and starts
 //! the window.
 
-mod bus_graph;
 mod kernel;
 mod process_monitor;
 
@@ -33,7 +32,6 @@ fn main() -> eframe::Result<()> {
     tracing::info!(cwd = ?std::env::current_dir(), "Working directory");
     tracing::info!(log_file = %logging.log_path.display(), "Writing detailed logs here (RUST_LOG env var overrides verbosity, e.g. RUST_LOG=trace)");
 
-    let log_path = logging.log_path.clone();
     let log_rx = logging.ui_rx.clone();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -64,7 +62,7 @@ fn main() -> eframe::Result<()> {
             let dock_style = ui_kit::dock_style(&cc.egui_ctx.style());
             kernel::HostApp::spawn_ui_watchdog(cc.egui_ctx.clone());
             tracing::info!("Watchdog thread started (detects OS-level main-thread stalls)");
-            Ok(Box::new(kernel::HostApp::new(log_rx, log_path, dock_style)))
+            Ok(Box::new(kernel::HostApp::new(log_rx, dock_style)))
         }),
     );
     match &result {

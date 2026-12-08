@@ -68,21 +68,17 @@ pub fn apply_bytes(mut defaults: Vec<Workspace>, bytes: &[u8]) -> (Vec<Workspace
     };
 
     // Match by position, not by name: a workspace keeps its (renamed) name,
-    // which is stored in the saved dock entry itself.
+    // which is stored in the saved dock entry itself. Empty docks are
+    // restored as-is: every panel is a plugin now, and a workspace without
+    // loaded plugins is legitimately empty.
     for (ws, entry) in defaults.iter_mut().zip(saved.workspaces.iter()) {
         let mut dock = entry.dock.clone();
-        if has_tabs(&dock) {
-            renumber_tabs(&mut dock);
-            ws.name = entry.name.clone();
-            ws.dock = dock;
-        }
+        renumber_tabs(&mut dock);
+        ws.name = entry.name.clone();
+        ws.dock = dock;
     }
     let active = saved.active.min(defaults.len().saturating_sub(1));
     (defaults, active)
-}
-
-fn has_tabs(dock: &DockState<PanelTab>) -> bool {
-    dock.iter_all_tabs().next().is_some()
 }
 
 /// Gives every restored tab a fresh id. Ids are per-process and must not
@@ -102,7 +98,12 @@ mod tests {
     fn saved_layout_restores_order_and_active_workspace() {
         let mut workspaces = default_workspaces();
         let before = workspaces[1].dock.iter_all_tabs().count();
-        add_tab(&mut workspaces[1].dock, TabContent::MessageBus);
+        add_tab(
+            &mut workspaces[1].dock,
+            TabContent::PluginPanel {
+                panel_id: "bus_inspector_panel".to_string(),
+            },
+        );
         let bytes = to_bytes(&workspaces, 2).expect("serialise");
 
         let (restored, active) = apply_bytes(default_workspaces(), &bytes);
@@ -137,13 +138,11 @@ mod tests {
             .map(|(_, t)| match &t.content {
                 TabContent::PluginPanel { panel_id } => panel_id.clone(),
                 TabContent::WebView { panel_id, .. } => panel_id.clone(),
-                _ => unreachable!(),
             })
             .collect();
         assert_eq!(runtime, vec!["py_demo_panel".to_string(), "demo_browser".to_string()]);
-        // The workspace's own tabs are still there.
-        let own = default_workspaces()[0].dock.iter_all_tabs().count();
-        assert_eq!(restored[0].dock.iter_all_tabs().count(), own + 2);
+        // Only the two plugin tabs are restored (the defaults start empty).
+        assert_eq!(restored[0].dock.iter_all_tabs().count(), 2);
     }
 
     #[test]

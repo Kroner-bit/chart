@@ -1,0 +1,11 @@
+[package]
+name = "log_viewer"
+version = "1.0.0"
+edition = "2021"
+description = "Logs panel plugin for the chart host: live log feed with filtering, export, clear and tail"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+kroner_plugin_api = { path = "../../plugin_api" }

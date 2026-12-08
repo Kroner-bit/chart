@@ -1,0 +1,20 @@
+name = "bus_graph"
+version = "1.0.0"
+description = "Bus Graph: three-column visualization of publishers, topics and subscribers with traffic rates"
+author = "Chart Team"
+license = "MIT"
+
+[capabilities]
+bus_publish = []
+bus_subscribe = ["bus.snapshot", "ui.event.bus_graph_panel"]
+webview = false
+process_spawn = false
+filesystem = []
+network = []
+
+[ui]
+default_workspace = "Bus"
+default_panel = "Bus Graph"
+
+[dependencies]
+plugin_api = "1.1"

@@ -5,7 +5,6 @@
 # Runtime output
 logs/
 *.log
-/plugins/
 
 # Editors and OS files
 .vscode/

@@ -13,27 +13,9 @@ pub(crate) fn next_tab_uid() -> u64 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TabContent {
-    ProcessMonitor,
-    MessageBus,
-    PluginManager,
-    Logs,
-    BusGraph,
     /// Native panel built by a plugin from the shared UI kit.
     PluginPanel { panel_id: String },
     WebView { panel_id: String, title: String },
-}
-
-impl TabContent {
-    pub(crate) fn system_title(&self) -> &'static str {
-        match self {
-            TabContent::ProcessMonitor => "Processes",
-            TabContent::MessageBus => "Message Bus",
-            TabContent::PluginManager => "Plugins",
-            TabContent::Logs => "Logs",
-            TabContent::BusGraph => "Bus Graph",
-            _ => "",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -108,37 +90,17 @@ pub fn add_tab(dock: &mut DockState<PanelTab>, content: TabContent) {
     dock.main_surface_mut().push_to_first_leaf(tab);
 }
 
+/// The four default workspaces. All of them start empty: every panel is a
+/// plugin now, and the plugins open their windows when they load (the host
+/// autostarts the plugins found in the plugin folder on first run; after
+/// that the saved session decides). A saved layout fills a workspace back
+/// with its tabs.
 pub fn default_workspaces() -> Vec<Workspace> {
     vec![
-        workspace(
-            "Overview",
-            egui::Key::F1,
-            vec![
-                TabContent::BusGraph,
-                TabContent::ProcessMonitor,
-                TabContent::MessageBus,
-                TabContent::Logs,
-            ],
-            vec![TabContent::PluginManager],
-        ),
-        workspace(
-            "Plugins",
-            egui::Key::F2,
-            vec![TabContent::PluginManager],
-            vec![TabContent::ProcessMonitor, TabContent::Logs],
-        ),
-        workspace(
-            "Bus",
-            egui::Key::F3,
-            vec![TabContent::BusGraph],
-            vec![TabContent::MessageBus],
-        ),
-        workspace(
-            "Logs",
-            egui::Key::F4,
-            vec![TabContent::Logs],
-            vec![TabContent::ProcessMonitor],
-        ),
+        workspace("Overview", egui::Key::F1, vec![], vec![]),
+        workspace("Plugins", egui::Key::F2, vec![], vec![]),
+        workspace("Bus", egui::Key::F3, vec![], vec![]),
+        workspace("Logs", egui::Key::F4, vec![], vec![]),
     ]
 }
 
@@ -151,10 +113,11 @@ mod workspace_tests {
         // A fresh layout has no focused leaf. add_tab used to index the tree
         // with a traversal position, which panicked here.
         let mut ws = default_workspaces();
-        let before: usize = ws.iter().map(|w| w.dock.iter_all_tabs().count()).sum();
-        add_tab(&mut ws[0].dock, TabContent::MessageBus);
-        let after: usize = ws.iter().map(|w| w.dock.iter_all_tabs().count()).sum();
-        assert_eq!(after, before + 1);
+        let panel = TabContent::PluginPanel {
+            panel_id: "demo_panel".to_string(),
+        };
+        add_tab(&mut ws[0].dock, panel);
+        assert_eq!(ws[0].dock.iter_all_tabs().count(), 1);
     }
 
     #[test]
@@ -163,9 +126,11 @@ mod workspace_tests {
         // with no focused leaf.
         let bytes = crate::kernel::layout::to_bytes(&default_workspaces(), 0).expect("serialise");
         let (mut ws, _) = crate::kernel::layout::apply_bytes(default_workspaces(), &bytes);
-        let before: usize = ws.iter().map(|w| w.dock.iter_all_tabs().count()).sum();
-        add_tab(&mut ws[1].dock, TabContent::Logs);
-        let after: usize = ws.iter().map(|w| w.dock.iter_all_tabs().count()).sum();
-        assert_eq!(after, before + 1);
+        let panel = TabContent::WebView {
+            panel_id: "demo_browser".to_string(),
+            title: "Demo Browser".to_string(),
+        };
+        add_tab(&mut ws[1].dock, panel);
+        assert_eq!(ws[1].dock.iter_all_tabs().count(), 1);
     }
 }

@@ -13,6 +13,10 @@ pub struct BusEvent {
 /// Sender id used for messages emitted by the host UI itself.
 pub const HOST_SENDER: &str = "HostUI";
 
+/// Special topic: subscribing to `"*"` delivers every published message,
+/// regardless of topic (used by the Message Bus inspector plugin).
+pub const WILDCARD_TOPIC: &str = "*";
+
 /// Idle timeout after which `HostUI` edges are removed from the Bus Graph.
 /// Plugin edges stay until the plugin is unloaded.
 pub const HOST_EDGE_IDLE_TTL: Duration = Duration::from_secs(60);
@@ -106,6 +110,15 @@ impl MessageBus {
         subs.entry(topic).or_default().push(PySubscriber { owner, tx });
     }
 
+    /// True while at least one subscriber listens to `topic` (or to the
+    /// `"*"` wildcard). Used to skip publishing snapshots nobody reads.
+    pub fn has_subscribers(&self, topic: &str) -> bool {
+        let subs = self.subs.lock().unwrap();
+        let exact = subs.get(topic).map_or(false, |l| !l.is_empty());
+        let wildcard = subs.get(WILDCARD_TOPIC).map_or(false, |l| !l.is_empty());
+        exact || wildcard
+    }
+
     /// Drops every subscription of `owner` and its traffic history (plugin unload or exit).
     pub fn unsubscribe_owner(&self, owner: &str) {
         let mut removed = 0usize;
@@ -151,19 +164,29 @@ impl MessageBus {
         };
         let _ = self.ui_log_tx.send(event.clone());
 
-        let targets = self.subs.lock().unwrap().get(&topic).cloned().unwrap_or_default();
+        // Exact-topic subscribers first, then the wildcard subscribers.
+        let targets: Vec<PySubscriber> = {
+            let subs = self.subs.lock().unwrap();
+            let mut t = subs.get(&topic).cloned().unwrap_or_default();
+            t.extend(subs.get(WILDCARD_TOPIC).cloned().unwrap_or_default());
+            t
+        };
         for sub in targets {
             let _ = sub.tx.send(event.clone());
         }
     }
 
     /// Returns every known topic (subscribed or recently active) with its
-    /// current subscriber count, sorted alphabetically.
+    /// current subscriber count, sorted alphabetically. The wildcard topic
+    /// itself is not a real topic and is not listed.
     pub fn known_topics(&self) -> Vec<(String, usize)> {
         let mut counts: HashMap<String, usize> = HashMap::new();
         {
             let subs = self.subs.lock().unwrap();
             for (topic, list) in subs.iter() {
+                if topic == WILDCARD_TOPIC {
+                    continue;
+                }
                 if !list.is_empty() {
                     counts.insert(topic.clone(), list.len());
                 }
@@ -212,6 +235,7 @@ impl MessageBus {
             .lock()
             .unwrap()
             .iter()
+            .filter(|(topic, _)| topic.as_str() != WILDCARD_TOPIC)
             .flat_map(|(topic, list)| list.iter().map(move |s| (s.owner.clone(), topic.clone())))
             .collect();
         BusSnapshot {
@@ -262,6 +286,31 @@ mod tests {
         // At +100s (60s after second publish), it expires.
         let snap_end = bus.snapshot_at(t0 + Duration::from_secs(100));
         assert!(snap_end.edges.is_empty());
+    }
+
+    #[test]
+    fn wildcard_subscription_receives_every_topic() {
+        let bus = MessageBus::new();
+        let (tx, rx) = unbounded();
+        bus.subscribe("inspector".to_string(), WILDCARD_TOPIC.to_string(), tx);
+
+        bus.publish("a".to_string(), "demo.topic".to_string(), b"{}".to_vec());
+        bus.publish("b".to_string(), "other.topic".to_string(), b"{}".to_vec());
+
+        assert_eq!(rx.len(), 2);
+        assert_eq!(rx.recv().unwrap().topic, "demo.topic");
+        assert_eq!(rx.recv().unwrap().topic, "other.topic");
+
+        // Unsubscribing the owner removes the wildcard subscription too.
+        bus.unsubscribe_owner("inspector");
+        bus.publish("a".to_string(), "demo.topic".to_string(), b"{}".to_vec());
+        assert!(rx.is_empty());
+
+        // The wildcard itself is not reported as a known topic.
+        let (tx2, _rx2) = unbounded();
+        bus.subscribe("inspector".to_string(), WILDCARD_TOPIC.to_string(), tx2);
+        assert!(bus.known_topics().iter().all(|(t, _)| t != WILDCARD_TOPIC));
+        assert!(bus.snapshot().subscriptions.iter().all(|(o, t)| !(o == "inspector" && t == WILDCARD_TOPIC)));
     }
 
     #[test]

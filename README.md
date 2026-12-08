@@ -13,12 +13,19 @@ Rust DLL-ek és Python szkriptek egyaránt.
 ```
 chart/
 ├── plugin_api/           # Közös ABI + IPC protokoll (Rust és Python pluginek is ezt használják)
-├── host/                 # A fő alkalmazás
+├── ui_kit/               # Közös egui téma + komponensek (a host ÉS a plugin panelek rajzolásához)
+├── plugin_runner/        # Folyamat-izolált futtató a Rust DLL plugineknek
+├── host/                 # A kernel: dock, bus, plugin-kezelés, service-ök
 │   └── src/
-│       ├── main.rs             # egui dock UI, panelek, WebView2-kezelés
-│       ├── bus.rs              # Központi message bus (Rust callback + Python channel)
-│       ├── plugin_manager.rs   # DLL-betöltés + Python folyamatkezelés (stdin/stdout IPC)
-│       └── process_monitor.rs  # Folyamatfigyelő (PID, CPU, RAM, kill)
+│       ├── main.rs             # Bootstrap (75 sor)
+│       └── kernel/             # app, dock, bus, plugin_host, services, layout, session, logging
+├── plugins/              # A beépített panelek pluginként (mindegyik külön folyamat)
+│   ├── log_viewer/             # Logs panel
+│   ├── process_explorer/       # Process Monitor
+│   ├── bus_inspector/          # Message Bus panel
+│   ├── plugin_manager_ui/      # Plugin Manager panel
+│   ├── webview_host/           # WebView2 panel nyitás
+│   └── bus_graph/              # Bus Graph vizualizáció
 └── examples/
     ├── rust_plugin/      # Példa Rust plugin (CDYLIB, plugin_init entry point)
     └── py_plugin/        # Példa Python plugin (JSON sorok stdin/stdout-on)
@@ -28,10 +35,15 @@ chart/
 
 - **Dock rendszer (egui_dock)** — minden plugin saját panelt/ablakot kaphat a
   fő ablakon belül (natív egui szövegpanel vagy WebView2 panel HTML-lel/URL-lel).
+- **Host kernel** — a fő program csak infrastruktúra: dock, message bus,
+  plugin-folyamatok kezelése, service-ök. Minden panel és domain logika plugin.
 - **Message Bus** — pub/sub topicokon; Rust pluginek C-ABI callbackkel,
-  Python pluginek JSON IPC-vel közlekednek rajta.
-- **Process Monitor** — minden plugin által indított folyamat megjelenik
-  (PID, név, szülő plugin, CPU%, RAM), és leállítható.
+  Python pluginek JSON IPC-vel közlekednek rajta. `"*"` topicra feliratkozva
+  minden üzenet megfigyelhető.
+- **Host service-ök buszon** — a kernel `log.line`, `process.snapshot`,
+  `plugin.registry`, `bus.snapshot`, `host.status` snapshotokat publikál, és
+  kiszolgálja a `process.kill`, `plugin.load`, `plugin.unload`,
+  `plugin.refresh` kéréseket. Erről élnek a panel-pluginek.
 - **Webview2 panelek** — a pluginek saját frontendet nyithatnak (HTML vagy URL).
 - **Részletes logolás** — a host minden fontos eseményt naplóz: plugin betöltés,
   bus-üzenetek, folyamat-események, WebView2 létrehozás, panic-ek backtrace-szel.
@@ -43,8 +55,9 @@ A log egyszerre három helyre megy:
 1. **Fájl**: `logs\chart-host.log` a `host.exe` mellett (törlés nélkül, futás
    szerint fűzve) — bővíthető diagnosztikához.
 2. **Konzol**: terminálból indítva látható.
-3. **Beépített Logs panel**: valós idejű, színezett nézet a felületen
-   (Window menü → Logs), DEBUG/TRACE szűrővel és „Open log file” gombbal.
+3. **Logs panel** (`log_viewer` plugin): valós idejű, színezett nézet,
+   szűréssel, exporttal és „Open file” gombbal. A kernel minden sort
+   publikál a `log.line` busz-topicon, erre él a plugin.
 
 Részletesség szabályozása a `RUST_LOG` környezeti változóval:
 
@@ -118,8 +131,10 @@ kirajzolja:
 
 Elemek: `column`, `row`, `card`, `heading`, `label`, `badge`, `button`,
 `text_input`, `checkbox`, `select`, `slider`, `progress`, `key_value`, `table`,
-`code`, `separator`, `spacer`. A szövegek levágódnak `…`-tal (hoverre teljes
-szöveg), a táblázatok oszlopai átméretezhetők.
+`code`, `separator`, `spacer`, plusz az 1.1 újdonságok: `rich_table`
+(soronkénti action gombokkal), `log_view` (virtualizált, színezett log) és
+`bus_graph` (három oszlopos gráf). A szövegek levágódnak `…`-tal (hoverre
+teljes szöveg), a táblázatok oszlopai átméretezhetők.
 
 Interakciók a `ui.event.<panel_id>` buszon érkeznek, a payloadban `widget_id`,
 `kind` (`click`, `change`, `submit`, `toggle`, `select`) és `value`.
@@ -131,11 +146,12 @@ felhasználó kattintása ad.
 
 ## SDK crates (crates.io)
 
-A moduláris host SDK-ja három közzétett crate-ból áll (v1.0.0):
+A moduláris host SDK-ja három közzétett crate-ból áll (v1.0.0 publikálva,
+a workspace-ben már az 1.1.0):
 
 | Crate | Leírás |
 |-------|--------|
-| [`kroner_plugin_api`](https://crates.io/crates/kroner_plugin_api) | Közös protokoll: C-ABI `HostApi`, `UiNode`/`UiEvent`, `RunnerMessage` |
+| [`kroner_plugin_api`](https://crates.io/crates/kroner_plugin_api) | Közös protokoll: C-ABI `HostApi`, `UiNode`/`UiEvent`, `RunnerMessage`, `support` modul |
 | [`kroner_ui_kit`](https://crates.io/crates/kroner_ui_kit) | Közös egui téma és komponensek (kártyák, táblák, badge-ek, panel-renderelő) |
 | [`kroner_plugin_runner`](https://crates.io/crates/kroner_plugin_runner) | Folyamat-izolált Rust plugin futtató bináris (`plugin_runner`) |
 
@@ -149,6 +165,8 @@ cargo install kroner_plugin_runner
 
 ```sh
 cargo build --workspace
+# A plugin DLL-ek a plugin mappába másolása (debug):
+powershell -ExecutionPolicy Bypass -File scripts\sync_plugins.ps1
 # Fő alkalmazás:
 target\debug\host.exe
 # Példa Rust plugin DLL (a Plugin Managerben betölthető):
@@ -160,25 +178,31 @@ target\debug\rust_plugin.dll
 
 1. Indítsd el a `host.exe`-t — indításkor létrejön a fix plugin mappa:
    `plugins\` közvetlenül az exe mellett (pl. `target\debug\plugins\`).
-2. Tedd a betölteni kívánt plugineket ebbe a mappába (`.dll`, `.so` vagy `.py`).
-3. A **Plugin Manager** panelen a mappa tartalma listaként jelenik meg —
-   a **Load** gombbal tölthető be bármelyik, a **Refresh list** frissíti a listát.
-   Ugyanaz a plugin egyszerre csak egyszer tölthető be (a listán
-   „(loaded)” jelzés látszik); a betöltött pluginek a lista alján
-   **Unload** gombbal eltávolíthatók — a Python plugin folyamata leáll,
-   a Rust plugin busz-feliratkozásai törlődnek, mielőtt a DLL felszabadul.
-4. A **Message Bus** panelen publikálhatsz a `demo.topic`-ra — mindkét példa
-   plugin feliratkozik rá.
-5. A **Process Monitor** panelen látod és kezelheted az aktív folyamatokat.
+2. Tedd a betölteni kívánt plugineket ebbe a mappába (`.dll`, `.so` vagy
+   `.py`). A workspace pluginjait a `scripts\sync_plugins.ps1` másolja át a
+   build után.
+3. **Első indításkor** a host automatikusan betölt minden plugint a mappából
+   (így a friss telepítés azonnal működő panelekkel indul). Utána a mentett
+   session dönt: amit egyszer betöltesz, a következő indításkor magától
+   jön; az **Unload** eltávolítja a mentésből is.
+4. A **Plugins** panel (`plugin_manager_ui` plugin) listázza a mappa
+   tartalmát — **Load / Unload** gombokkal, a betöltötteknél pid és
+   topicok látszanak.
+5. A **Message Bus** panel (`bus_inspector` plugin) publikál/figyel;
+   a **Processes** panel (`process_explorer`) a folyamatokat kezeli
+   (Kill / Unload), a **Logs** panel (`log_viewer`) az élő logot mutatja,
+   a **Bus Graph** (`bus_graph`) a busz forgalmát rajzolja.
 
-A fejlesztés során a build után másold át a plugineket a mappába:
+A fejlesztés során a build után a sync script másol (vagy kézzel, mint
+korábban):
 
 ```sh
 cargo build --workspace
-copy target\debug\rust_plugin.dll target\debug\plugins\
+powershell -ExecutionPolicy Bypass -File scripts\sync_plugins.ps1
 copy examples\py_plugin\plugin.py target\debug\plugins\
 ```
-(Debug exehez `target\debug\plugins\`, release exehez `target\release\plugins\`.)
+(Debug exehez `target\debug\plugins\`, release exehez
+`powershell ... sync_plugins.ps1 release`.)
 
 ### Demo Browser (rust_plugin)
 

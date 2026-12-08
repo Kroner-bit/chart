@@ -1,13 +1,15 @@
-﻿//! Bus Graph: who publishes to which topic, who subscribes, and how much
-//! data moves along each link. Drawn with plain egui painting.
+//! Three-column bus graph renderer for [`UiNode::BusGraph`]: who publishes to
+//! which topic, who subscribes, and how much data moves along each link.
+//! Drawn with plain egui painting.
 //!
 //! Node order inside each column is chosen to minimise crossing links
 //! (barycentre sweeps, the usual layered-graph heuristic).
 
-use crate::kernel::bus::{BusSnapshot, EdgeView};
-use crate::ui_kit::{self, color, Col};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
-use kroner_plugin_api::TextStyle;
+use crate::{color, empty_state};
+use egui::{
+    self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2,
+};
+use kroner_plugin_api::BusEdge;
 use std::collections::{BTreeSet, HashMap};
 
 const NODE_W: f32 = 168.0;
@@ -22,39 +24,27 @@ const SWEEPS: usize = 6;
 /// Above this many links the ordering search is skipped (it is quadratic).
 const MAX_LINKS_FOR_ORDERING: usize = 400;
 
-/// Draws the bus graph and the traffic table below it.
-pub fn show(ui: &mut egui::Ui, snap: &BusSnapshot) {
-    let senders: BTreeSet<String> = snap.edges.iter().map(|e| e.sender.clone()).collect();
-    let mut topics: BTreeSet<String> = snap.edges.iter().map(|e| e.topic.clone()).collect();
-    topics.extend(snap.subscriptions.iter().map(|(_, t)| t.clone()));
-    let subscribers: BTreeSet<String> = snap.subscriptions.iter().map(|(o, _)| o.clone()).collect();
-
-    let total_msgs: f64 = snap.edges.iter().map(|e| e.msgs_per_sec).sum();
-    let total_bytes: f64 = snap.edges.iter().map(|e| e.bytes_per_sec).sum();
-    ui_kit::page_header(
-        ui,
-        "Bus Graph",
-        &format!(
-            "{} publishers  Â·  {} topics  Â·  {} subscribers  Â·  {:.1} msg/s  Â·  {}",
-            senders.len(),
-            topics.len(),
-            subscribers.len(),
-            total_msgs,
-            fmt_rate(total_bytes),
-        ),
-    );
-
-    if snap.edges.is_empty() && snap.subscriptions.is_empty() {
-        ui_kit::empty_state(ui, "No bus traffic yet. Load a plugin or publish from the Message Bus panel.");
+/// Draws the bus graph canvas: the three columns and their links, with
+/// per-link rate labels and a hover tooltip. An empty state is shown when
+/// there is nothing to draw. The caller renders its own header and any
+/// traffic table below.
+pub fn show(ui: &mut egui::Ui, edges: &[BusEdge], subscriptions: &[(String, String)]) {
+    if edges.is_empty() && subscriptions.is_empty() {
+        empty_state(ui, "No bus traffic yet. Load a plugin or publish from the Message Bus panel.");
         return;
     }
+
+    let senders: BTreeSet<String> = edges.iter().map(|e| e.sender.clone()).collect();
+    let mut topics: BTreeSet<String> = edges.iter().map(|e| e.topic.clone()).collect();
+    topics.extend(subscriptions.iter().map(|(_, t)| t.clone()));
+    let subscribers: BTreeSet<String> = subscriptions.iter().map(|(o, _)| o.clone()).collect();
 
     let order = order_columns(
         senders.into_iter().collect(),
         topics.into_iter().collect(),
         subscribers.into_iter().collect(),
-        &snap.edges,
-        &snap.subscriptions,
+        edges,
+        subscriptions,
     );
     let (sender_names, topic_names, sub_names) = (&order.senders, &order.topics, &order.subs);
 
@@ -88,7 +78,7 @@ pub fn show(ui: &mut egui::Ui, snap: &BusSnapshot) {
     }
 
     // Subscriptions first (thin, grey): topic -> subscriber.
-    for (owner, topic) in &snap.subscriptions {
+    for (owner, topic) in subscriptions {
         if let (Some(t), Some(s)) = (topic_pos.get(topic), sub_pos.get(owner)) {
             let a = Pos2::new(t.x + NODE_W / 2.0, t.y);
             let b = Pos2::new(s.x - NODE_W / 2.0, s.y);
@@ -99,7 +89,7 @@ pub fn show(ui: &mut egui::Ui, snap: &BusSnapshot) {
     // Traffic: publisher -> topic, weighted by data rate.
     let mut hovered: Option<usize> = None;
     let pointer = ui.input(|i| i.pointer.hover_pos());
-    for (idx, edge) in snap.edges.iter().enumerate() {
+    for (idx, edge) in edges.iter().enumerate() {
         let (Some(p), Some(t)) = (sender_pos.get(&edge.sender), topic_pos.get(&edge.topic)) else {
             continue;
         };
@@ -119,7 +109,7 @@ pub fn show(ui: &mut egui::Ui, snap: &BusSnapshot) {
         painter.text(
             Pos2::new(mid.x, mid.y - 9.0),
             Align2::CENTER_BOTTOM,
-            format!("{:.1} msg/s Â· {}", edge.msgs_per_sec, fmt_rate(edge.bytes_per_sec)),
+            format!("{:.1} msg/s \u{b7} {}", edge.msgs_per_sec, fmt_rate(edge.bytes_per_sec)),
             FontId::proportional(10.5),
             color::FG,
         );
@@ -136,52 +126,8 @@ pub fn show(ui: &mut egui::Ui, snap: &BusSnapshot) {
     draw_nodes(&painter, sub_names, &sub_pos, color::INFO, color::FG);
 
     if let Some(idx) = hovered {
-        tooltip(&painter, outer, pointer.unwrap_or(outer.center()), &snap.edges[idx]);
+        tooltip(&painter, outer, pointer.unwrap_or(outer.center()), &edges[idx]);
     }
-
-    ui.add_space(8.0);
-    let mut rows: Vec<&EdgeView> = snap.edges.iter().collect();
-    rows.sort_by(|a, b| b.bytes_per_sec.total_cmp(&a.bytes_per_sec));
-    ui_kit::card(ui, Some("Traffic per topic"), |ui| {
-        if rows.is_empty() {
-            ui_kit::empty_state(ui, "No messages published yet.");
-            return;
-        }
-        ui_kit::data_table(
-            ui,
-            "bus_traffic",
-            &[
-                ("SENDER", Col::Initial(170.0)),
-                ("TOPIC", Col::Initial(190.0)),
-                ("MSG/S", Col::Auto(70.0)),
-                ("RATE", Col::Auto(90.0)),
-                ("TOTAL MSG", Col::Auto(90.0)),
-                ("TOTAL DATA", Col::Fill),
-            ],
-            rows.len(),
-            |i, row| {
-                let e = rows[i];
-                row.col(|ui| {
-                    ui_kit::text(ui, e.sender.clone(), TextStyle::Strong);
-                });
-                row.col(|ui| {
-                    ui_kit::text(ui, e.topic.clone(), TextStyle::Normal);
-                });
-                row.col(|ui| {
-                    ui_kit::text(ui, format!("{:.1}", e.msgs_per_sec), TextStyle::Mono);
-                });
-                row.col(|ui| {
-                    ui_kit::text(ui, fmt_rate(e.bytes_per_sec), TextStyle::Mono);
-                });
-                row.col(|ui| {
-                    ui_kit::text(ui, e.messages.to_string(), TextStyle::Muted);
-                });
-                row.col(|ui| {
-                    ui_kit::text(ui, fmt_bytes(e.bytes as f64), TextStyle::Muted);
-                });
-            },
-        );
-    });
 }
 
 /// The three columns in display order.
@@ -200,7 +146,7 @@ fn order_columns(
     senders: Vec<String>,
     topics: Vec<String>,
     subs: Vec<String>,
-    edges: &[EdgeView],
+    edges: &[BusEdge],
     subscriptions: &[(String, String)],
 ) -> Columns {
     let s_index: HashMap<&str, usize> = senders.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
@@ -411,11 +357,11 @@ fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     p.distance(a + ab * t)
 }
 
-fn tooltip(painter: &egui::Painter, bounds: Rect, at: Pos2, e: &EdgeView) {
+fn tooltip(painter: &egui::Painter, bounds: Rect, at: Pos2, e: &BusEdge) {
     let lines = [
-        format!("{}  â†’  {}", e.sender, e.topic),
-        format!("{:.1} msg/s  Â·  {}", e.msgs_per_sec, fmt_rate(e.bytes_per_sec)),
-        format!("total {} msgs  Â·  {}", e.messages, fmt_bytes(e.bytes as f64)),
+        format!("{}  \u{2192}  {}", e.sender, e.topic),
+        format!("{:.1} msg/s \u{b7} {}", e.msgs_per_sec, fmt_rate(e.bytes_per_sec)),
+        format!("total {} msgs \u{b7} {}", e.messages, fmt_bytes(e.bytes as f64)),
     ];
     let text = lines.join("\n");
     let font = FontId::proportional(11.5);
@@ -437,11 +383,11 @@ fn shorten(text: &str, max_chars: usize) -> String {
         text.to_string()
     } else {
         let cut: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{cut}â€¦")
+        format!("{cut}\u{2026}")
     }
 }
 
-fn fmt_bytes(bytes: f64) -> String {
+pub fn fmt_bytes(bytes: f64) -> String {
     if bytes < 1024.0 {
         format!("{bytes:.0} B")
     } else if bytes < 1024.0 * 1024.0 {
@@ -451,7 +397,7 @@ fn fmt_bytes(bytes: f64) -> String {
     }
 }
 
-fn fmt_rate(bytes_per_sec: f64) -> String {
+pub fn fmt_rate(bytes_per_sec: f64) -> String {
     format!("{}/s", fmt_bytes(bytes_per_sec))
 }
 
@@ -459,15 +405,8 @@ fn fmt_rate(bytes_per_sec: f64) -> String {
 mod tests {
     use super::*;
 
-    fn edge(sender: &str, topic: &str) -> EdgeView {
-        EdgeView {
-            sender: sender.to_string(),
-            topic: topic.to_string(),
-            messages: 1,
-            bytes: 10,
-            msgs_per_sec: 1.0,
-            bytes_per_sec: 10.0,
-        }
+    fn edge(sender: &str, topic: &str) -> BusEdge {
+        BusEdge::new(sender, topic, 1, 10, 1.0, 10.0)
     }
 
     #[test]
