@@ -1,4 +1,4 @@
-﻿//! Plugin-local state of the process explorer panel.
+//! Plugin-local state of the process explorer panel.
 
 use kroner_plugin_api::serde_json::Value;
 use std::sync::{Mutex, OnceLock};

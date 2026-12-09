@@ -1,4 +1,4 @@
-﻿//! Plugin-local state of the bus graph panel.
+//! Plugin-local state of the bus graph panel.
 
 use kroner_plugin_api::BusEdge;
 use std::sync::{Mutex, OnceLock};

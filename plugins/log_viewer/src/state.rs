@@ -1,4 +1,4 @@
-﻿//! Plugin-local state of the log viewer panel.
+//! Plugin-local state of the log viewer panel.
 
 use std::sync::{Mutex, OnceLock};
 

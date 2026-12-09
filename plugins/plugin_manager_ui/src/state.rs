@@ -1,4 +1,4 @@
-﻿//! Plugin-local state of the plugin manager panel.
+//! Plugin-local state of the plugin manager panel.
 
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};

@@ -218,7 +218,7 @@ csak busz, panelkezel√©s √©s folyamatmonitoroz√°s.
 
 ## Licenc
 
-A projekt kettıs licenc alatt Èrhetı el: **MIT** vagy **Apache-2.0**
-(tetszÈs szerint v·laszthatÛ) ó l·sd `LICENSE-MIT` Ès `LICENSE-APACHE`.
-A kˆzzÈtett SDK crate-ek (`kroner_plugin_api`, `kroner_ui_kit`,
-`kroner_plugin_runner`) ugyanezt a du·l licencet haszn·lj·k.
+A projekt kett≈ës licenc alatt √©rhet≈ë el: **MIT** vagy **Apache-2.0**
+(tetsz√©s szerint v√°laszthat√≥) ‚Äî l√°sd `LICENSE-MIT` √©s `LICENSE-APACHE`.
+A k√∂zz√©tett SDK crate-ek (`kroner_plugin_api`, `kroner_ui_kit`,
+`kroner_plugin_runner`) ugyanezt a du√°l licencet haszn√°lj√°k.

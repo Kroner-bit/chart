@@ -1,4 +1,4 @@
-﻿//! Building the panel's declarative [`UiNode`] tree from the plugin state.
+//! Building the panel's declarative [`UiNode`] tree from the plugin state.
 
 use crate::state::{Msg, State};
 use kroner_plugin_api::{ButtonVariant, RichRow, TextStyle, Tone, UiNode};

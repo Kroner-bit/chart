@@ -1,4 +1,4 @@
-﻿//! Plugin-local state of the bus inspector panel.
+//! Plugin-local state of the bus inspector panel.
 
 use std::sync::{Mutex, OnceLock};
 

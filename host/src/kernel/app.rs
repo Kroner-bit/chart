@@ -1,4 +1,4 @@
-﻿use super::bus::{MessageBus, HOST_SENDER};
+use super::bus::{MessageBus, HOST_SENDER};
 use super::dock::{add_tab, default_workspaces, PanelTab, TabContent, Workspace};
 use super::plugin_host::{available_plugins, plugin_dir, PluginEntry, PluginManager, UiCommand};
 use super::process::ProcessRegistry;
@@ -609,7 +609,7 @@ impl HostApp {
                             self.switch_workspace(i);
                         }
                         ui.separator();
-                        if ui.button("Rename currentâ€¦").clicked() {
+                        if ui.button("Rename current…").clicked() {
                             self.rename_draft = self.workspaces[self.active_ws].name.clone();
                             self.rename_open = true;
                             ui.close_menu();
@@ -629,7 +629,7 @@ impl HostApp {
                                 .collect();
                             panels.sort();
                             for (id, title, owner) in panels {
-                                if ui.button(format!("{title}  Â·  {owner}")).clicked() {
+                                if ui.button(format!("{title}  ·  {owner}")).clicked() {
                                     self.dismissed_panels.remove(&id);
                                     self.open_or_focus(TabContent::PluginPanel { panel_id: id });
                                     ui.close_menu();
@@ -643,7 +643,7 @@ impl HostApp {
                             let mut items = self.plugin_menu_items.clone();
                             items.sort_by(|a, b| (&a.0, &a.1.label).cmp(&(&b.0, &b.1.label)));
                             for (owner, item) in items {
-                                if ui.button(format!("{}  Â·  {owner}", item.label)).clicked() {
+                                if ui.button(format!("{}  ·  {owner}", item.label)).clicked() {
                                     self.pending_menu_click = Some(item);
                                     ui.close_menu();
                                 }
@@ -726,9 +726,9 @@ impl HostApp {
                         self.active_ws + 1,
                         self.workspaces[self.active_ws].name.as_str()
                     )));
-                    ui.label(muted("Â·".into()));
+                    ui.label(muted("·".into()));
                     ui.label(muted(format!("{} plugins loaded", self.plugin_manager.loaded.len())));
-                    ui.label(muted("Â·".into()));
+                    ui.label(muted("·".into()));
                     ui.label(muted(format!("{} processes", self.processes.list().len())));
                 });
             });
@@ -798,14 +798,14 @@ impl<'a> AppTabViewer<'a> {
                 let state = self.panel_states.entry(panel_id.to_string()).or_default();
                 ui_kit::render_plugin_ui(ui, panel_id, &panel.root, state, self.ui_events);
             }
-            None => ui_kit::empty_state(ui, "Waiting for pluginâ€¦"),
+            None => ui_kit::empty_state(ui, "Waiting for plugin…"),
         }
     }
 
     fn show_webview(&mut self, ui: &mut egui::Ui, panel_id: &str) {
         // A tab restored from the saved layout before its plugin started again.
         if !self.webviews.contains_key(panel_id) {
-            ui_kit::empty_state(ui, "Waiting for pluginâ€¦");
+            ui_kit::empty_state(ui, "Waiting for plugin…");
             return;
         }
         let rect = ui.available_rect_before_wrap();

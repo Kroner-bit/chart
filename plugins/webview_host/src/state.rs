@@ -1,4 +1,4 @@
-﻿//! Plugin-local state of the webview host panel.
+//! Plugin-local state of the webview host panel.
 
 use std::sync::{Mutex, OnceLock};
 
