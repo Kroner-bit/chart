@@ -21,8 +21,8 @@ extern "C" fn on_bus_event(
     payload: *const u8,
     payload_len: usize,
 ) {
-    let Some(topic) = support::event_topic(topic) else { return };
-    let payload = support::event_payload(payload, payload_len);
+    let Some(topic) = (unsafe { support::event_topic(topic) }) else { return };
+    let payload = unsafe { support::event_payload(payload, payload_len) };
 
     if topic == BUS_SNAPSHOT {
         state::apply_snapshot(&payload);

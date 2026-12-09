@@ -17,6 +17,7 @@
 9. [WebView2 Panelek Használata](#9-webview2-panelek-használata)
 10. [Hierarchikus Al-pluginok (Rust plugin → izolált Python al-plugin)](#10-hierarchikus-al-pluginok-rust-plugin--izolált-python-al-plugin)
 11. [Protokoll Referencia (`RunnerMessage` és `PythonIpcMessage`)](#11-protokoll-referencia-runnermessage-és-pythonipcmessage)
+12. [Hot Reload (Phase 5)](#12-hot-reload-phase-5)
 
 ---
 
@@ -165,7 +166,7 @@ A Python pluginok külön OS processzként indulnak `python -u <script_path>` fo
 * A WebView panelek csak az aktív munkaterületen láthatók; munkaterület-váltáskor a többi webview automatikusan elrejtődik.
 * **Mentés:** a munkaterületek elrendezése (a fülek sorrendje, a felosztások és az aktív munkaterület) a `workspaces.bin` fájlba kerül, a `host.exe` mellé. A módosításokat legfeljebb 2 másodpercen belül, illetve kilépéskor menti. Újraindításkor ez áll vissza.
 * A plugin-panelek és a WebView-ek tabjai is bekerülnek a mentésbe. Amíg a plugin újra nem indult, a tab „Waiting for plugin…” feliratot mutat; a plugin indulása után ugyanabba a tabba kerül vissza a tartalma.
-* **Plugin-session:** a betöltött pluginek listája a `plugins.session.json` fájlba kerül (a `host.exe` mellé), és a host következő indításakor automatikusan újratöltődik. **Unload** eltávolítja a pluginot a listából; ha a plugin maga áll le (összeomlik, Kilép), a listában marad, és a következő indításkor újra elindul.
+* **Plugin-session:** a betöltött pluginek listája — capability-ikkel együtt — a `plugins.session.json` fájlba kerül (a `host.exe` mellé), és a host következő indításakor automatikusan újratöltődik. **Unload** eltávolítja a pluginot a listából; ha a plugin maga áll le (összeomlik, Kilép), a listában marad, és a következő indításkor újra elindul. (Régi, csak útvonalakat tartalmazó session fájl is beolvasható; ilyenkor a capability-k a manifestből jönnek.)
 * Windows-on a plugin-folyamatok a host folyamatához vannak kötve (job object): a host bezárásakor vagy összeomlásakor egyikük sem marad futva.
 * Az alapértelmezett elrendezéshez visszatérni a `workspaces.bin` törlésével lehet; a pluginek automatikus indítását a `plugins.session.json` törlésével lehet kikapcsolni (a program újraindítás után újra létrehozza őket).
 * **Átrendezés:** A fülek áthúzhatók, feloszthatók (`split`), és a natív `egui` panelek külön lebegő ablakba is kihúzhatók. (A `WebView2` panelek a főablak HWND gyermekablakai, ezért ezeknél `allowed_in_windows = false`, azaz a főablakon belül dokkolva maradnak.)
@@ -245,6 +246,7 @@ flowchart LR
 * Fix plugin mappa: `plugins/` közvetlenül a futó `host.exe` mellett (első induláskor automatikusan létrejön).
 * Támogatott fájltípusok: `.dll` (Windows), `.so` (Linux) és `.py` (Python).
 * A betöltött moduloknál látszik a PID és a feliratkozott topicok listája, valamint az **Unload** gomb.
+* **Hot Reload (Phase 5):** a fejléc **Auto Reload** jelölőnégyzete kapcsolja az automatikus újratöltést (alapból be), a betöltett pluginek sorában a **Reload** gomb manuális újratöltést indít. Sikeres reload után a plugin sora 3 másodpercig **Reloaded** jelvényt mutat, és a build hiba a panel tetején piros badge-ként jelenik meg (a plugin ekkor is fut). Részletek: [12. fejezet](#12-hot-reload-phase-5).
 * A Rust pluginek **háttérben** indulnak: a betöltés alatt az elérhető listában `Starting` jelzés látszik, a sikeres indítás után `Loaded`. A hiba üzenete a státuszsorban jelenik meg, és néhány másodperc után eltűnik.
 * A típusjelzés (`RUST` / `PYTHON`) egységes színes chip.
 
@@ -377,6 +379,38 @@ kroner_plugin_api = { version = "1.0.0", path = "../../plugin_api" }
 | `render_panel` | `(ctx, panel_id, title, ui_json)` — Natív `UiNode` panel létrehozása/frissítése JSON stringből. |
 | `close_panel` | `(ctx, panel_id)` — Adott `panel_id`-jú natív vagy WebView panel bezárása. |
 | `register_menu_item` | `(ctx, item_id, label, panel_id)` — Bejegyzés a host **Window** menüjébe. `panel_id` lehet `NULL`. |
+| `has_capability` | `(ctx, capability: *const c_char) -> bool` — Igaz, ha a plugin birtokában van a megnevezett capability-nek (pl. `"webview"`). A host minden megvédett API-hívást megtagad, ha a capability hiányzik, így a plugin erről előzetesen meggyőződhet és szépen lefokozhatja a működését. |
+
+#### Capability rendszer (Phase 4)
+
+A host **capability-alapú jogosultságrendszert** használ: minden megvédett `HostApi` hívás (és a hozzá tartozó runner/IPC üzenet) előtt a host ellenőrzi, hogy a plugin birtokában van-e a szükséges capability. **Alapértelmezés: nincs capability** (deny by default) — manifest nélküli plugin egyetlen védett hívást sem tehet.
+
+* A capability-ket a plugin `plugin.toml`-jának `[capabilities]` szekciójában deklarálja; a host betöltéskor beolvassa (a plugin fájl mellett: `<név>.plugin.toml`, illetve `<név>/plugin.toml`).
+* A host a session-be (`plugins.session.json`) is menti a capability-ket, így autostartkor pontosan a korábban engedélyezett jogosultságokkal indulnak újra a pluginok.
+* A megtagadt hívás `EPERM` hibaként logolásra kerül a plugin nevével (pl. `EPERM: capability denied`, mezők: `plugin`, `capability`).
+
+| Capability | Manifest kulcs | Mit engedélyez |
+| :--- | :--- | :--- |
+| `bus.publish` | `bus_publish` (topiklista, nem üres = engedélyezve) | `publish` |
+| `bus.subscribe` | `bus_subscribe` (topiklista) | `subscribe` |
+| `webview` | `webview = true` | `open_webview_panel`, `render_panel` |
+| `menu.item` | `menu_item = true` | `register_menu_item` |
+| `process.spawn` | `process_spawn = true` | `register_process`, `unregister_process` |
+| `process.kill` | `process_kill = true` | (foglalt: későbbi kill API) |
+| `fs.read` / `fs.write` | `fs_read` / `fs_write` (sandbox gyökerek) | (foglalt: későbbi fájl API) |
+| `network.connect` / `network.listen` | `network_connect` / `network_listen` | (foglalt: későbbi hálózati API) |
+| `notification` | `notification = true` | (foglalt: későbbi toast API) |
+| `system.info` / `clipboard` | `system_info` / `clipboard` | (foglalt: későbbi rendszer/clipboard API) |
+
+Példa manifest-részlet:
+
+```toml
+[capabilities]
+bus_publish = ["demo.topic"]
+bus_subscribe = ["demo.topic", "ui.menu"]
+webview = true
+menu_item = true
+```
 
 #### Plugin menüpontok (Window menü)
 
@@ -660,3 +694,67 @@ flowchart LR
 | Runner → Host | `render_panel` | `panel_id: string`, `title: string`, `root: UiNode` |
 | Runner → Host | `close_panel` | `panel_id: string` |
 | Runner → Host | `menu_item` | `item_id: string`, `label: string`, `panel_id: string` |
+
+---
+
+## 12. Hot Reload (Phase 5)
+
+A betöltött pluginok **forráskód-változtatás után automatikusan újratöltődnek** anélkül, hogy a hostot újra kellene indítani. A megvalósítás a `host/src/kernel/hot_reload.rs` modulban él (`notify` crate + debounce + build pipeline), a `PluginManager` vezérli frame-enként.
+
+### 12.1 Folyamat
+
+```mermaid
+sequenceDiagram
+    participant FS as Fájlrendszer
+    participant W as File Watcher (notify)
+    participant PM as PluginManager
+    participant B as Build (bg thread)
+    participant P as Régi plugin folyamat
+
+    FS->>W: .rs / .toml / .py módosítás
+    W->>PM: event (channel)
+    PM->>PM: debounce (500 ms alap)
+    PM->>B: cargo build / py_compile
+    alt Build sikeres
+        B-->>PM: artifact
+        PM->>PM: staging (rollback pont)
+        PM->>P: unload (session megmarad, panelek NYITVA maradnak)
+        PM->>P: vár a kilépésre (max 3 s, utána kill)
+        PM->>PM: új fájl telepítése + load
+        PM-->>UI: "Reloaded <név>" badge (3 mp)
+    else Build hiba
+        B-->>PM: hiba (stderr utolsó 40 sora)
+        PM-->>UI: "Error: reload failed: …" - a plugin NEM unloadolódik
+    end
+```
+
+* **Rust pluginok:** a host megkeresi a plugin crate könyvtárát (a manifest mellett lévő `Cargo.toml`, vagy a workspace gyökere alatt `plugins/<név>` / `examples/<név>`), és ott futtatja a `cargo build <args>` parancsot. Az elkészült artifactot (`<workspace>/target/<profile>/<név>.dll`) csak a régi folyamat kilépése után másolja a betöltött plugin fájl helyére (Windows-on a betöltött DLL zárolva van).
+* **Python pluginok:** `python -m py_compile` szintaxis-ellenőrzés, majd újraindítás. Szintaxis hiba esetén a futó plugin érintetlen marad.
+* **Rollback:** az új fájlt és az előző DLLről készített mentést is staging `.tmp` fájlba teszi a host, mielőtt bármit unloadolna. Ha a telepítés közben hiba történik, az előző fájlt visszaállítja, és a plugint újratölti.
+* **Panelek megmaradnak:** a reload **nem** küld `ClosePluginPanels` parancsot; az újraindult plugin ugyanazokba a `panel_id`-kba renderel, így a fülek helyben frissülnek. A mentett session (`plugins.session.json`) bejegyzés is megmarad.
+* **Dupla trigger védelem:** pluginonként egyszerre egy reload futhat; a build alatt érkező további fájlesemények az aktuális állapot szerint egy későbbi reloadot indítanak.
+
+### 12.2 Konfiguráció (`plugin.toml`)
+
+```toml
+[hot_reload]
+enabled = true               # hiányzó section esetén is be van kapcsolva
+debounce_ms = 500            # minimum 50
+cargo_args = ["--release"]   # a cargo build extra argumentumai
+watch_paths = []             # üres = az egész crate / a .py mappája
+ignore_paths = ["target", ".git"]   # relatív komponensek a watch gyökérhez
+```
+
+* A `watch_paths` a crate (Rust), illetve a script mappája (Python) **relatív** útvonalai; könyvtárak rekurzívan, fájlok közvetlenül figyelnek.
+* Python pluginnál alapból a saját `.py` fájlja (és ha van, a `<név>.plugin.toml` manifest) váltja ki a reloadot.
+* Rust pluginnál alapból a `.rs` és `.toml` fájlok triggereznek a crate könyvtárában.
+* Figyelmeztetés a logba kerül, ha egy Rust pluginhoz nem található crate (pl. deployolt DLL manifest nélkül) — az ilyen plugin nincs watcholva.
+
+### 12.3 Busz topicok és UI
+
+| Topic | Irány | Payload |
+| :--- | :--- | :--- |
+| `plugin.reload` | plugin → host | `{"path": "..."}` — manuális reload kérés |
+| `plugin.autoreload` | plugin → host | `{"enabled": bool}` — globális kapcsoló |
+
+A `plugin.registry` snapshot kiegészült: `auto_reload` (globális állapot) és loaded soronként `reloading` (folyamatban lévő reload). A **Plugins** panel fejlécén az **Auto Reload** checkbox (toggle esemény → `plugin.autoreload`), a betöltett pluginok sorában a **Reload** gomb (kattintás → `plugin.reload`). Sikeres reload után a sor 3 mp-ig `Reloaded` jelvényt mutat, a panel fejlécén pedig a `Reloaded <név>` státuszbadge jelenik meg; build hiba esetén piros `Error: reload failed: …` badge, és a plugin fut tovább.

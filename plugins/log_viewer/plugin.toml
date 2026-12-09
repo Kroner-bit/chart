@@ -7,10 +7,17 @@ license = "MIT"
 [capabilities]
 bus_publish = ["log_viewer.status"]
 bus_subscribe = ["log.line", "ui.event.log_viewer_panel"]
-webview = false
-process_spawn = true
-filesystem = ["read:logs", "write:logs"]
-network = []
+webview = true
+menu_item = true
+notification = false
+process_spawn = false
+process_kill = false
+fs_read = ["logs"]
+fs_write = ["logs"]
+network_connect = []
+network_listen = []
+system_info = false
+clipboard = false
 
 [ui]
 default_workspace = "Overview"

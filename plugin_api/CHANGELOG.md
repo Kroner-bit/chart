@@ -4,6 +4,25 @@ All notable changes to `kroner_plugin_api` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-08
+
+Permission system, Phase 4: capability-based sandbox for plugins. Deny by
+default - a plugin without declared capabilities gets none of the gated
+host APIs.
+
+### Added
+- `Capability` enum (`bus.publish`, `bus.subscribe`, `webview`, `menu.item`,
+  `notification`, `process.spawn`, `process.kill`, `fs.read`, `fs.write`,
+  `network.connect`, `network.listen`, `system.info`, `clipboard`) with
+  string (`as_str` / `from_str`), manifest-key (`manifest_key` /
+  `from_manifest_key`) and serde support.
+- `HostApi::has_capability`: plugins can query whether the host granted a
+  capability before making the gated call (new field appended to the
+  `HostApi` struct; existing field offsets are unchanged).
+- `RunnerMessage::Load` now carries the granted `capabilities` from the host
+  to the plugin runner.
+- `support::has_capability` convenience wrapper.
+
 ## [1.1.0] - 2026-12-08
 
 Plugin migration release: the host's built-in panels (Logs, Process

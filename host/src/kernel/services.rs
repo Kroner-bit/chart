@@ -15,6 +15,8 @@
 //! | `process.kill`      | plugin -> host | `{"pid": u32}` |
 //! | `plugin.load`       | plugin -> host | `{"path": "..."}` |
 //! | `plugin.unload`     | plugin -> host | `{"path": "..."}` |
+//! | `plugin.reload`     | plugin -> host | `{"path": "..."}` (hot reload) |
+//! | `plugin.autoreload` | plugin -> host | `{"enabled": bool}` |
 //! | `plugin.refresh`    | plugin -> host | `{}` |
 //!
 //! Snapshots are published at most once per second and only while a plugin
@@ -39,6 +41,10 @@ pub const PLUGIN_REGISTRY_TOPIC: &str = "plugin.registry";
 pub const PLUGIN_LOAD_TOPIC: &str = "plugin.load";
 /// Request topic: `{"path": "..."}` - the host unloads that plugin.
 pub const PLUGIN_UNLOAD_TOPIC: &str = "plugin.unload";
+/// Request topic: `{"path": "..."}` - the host hot-reloads that plugin.
+pub const PLUGIN_RELOAD_TOPIC: &str = "plugin.reload";
+/// Request topic: `{"enabled": bool}` - switches auto reload on/off.
+pub const PLUGIN_AUTORELOAD_TOPIC: &str = "plugin.autoreload";
 /// Request topic: `{}` - the host rescans the plugin folder.
 pub const PLUGIN_REFRESH_TOPIC: &str = "plugin.refresh";
 /// Bus topic carrying periodic [`BusSnapshotMsg`] JSON.
@@ -82,6 +88,8 @@ pub struct PluginRegistry {
     pub available: Vec<PluginEntryView>,
     pub loaded: Vec<LoadedView>,
     pub autostart: Vec<String>,
+    /// Whether automatic hot reload is enabled (Phase 5).
+    pub auto_reload: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -100,6 +108,8 @@ pub struct LoadedView {
     pub is_python: bool,
     pub pid: Option<u32>,
     pub topics: Vec<String>,
+    /// True while a hot reload build/reload cycle runs for this plugin.
+    pub reloading: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -147,6 +157,8 @@ impl ServiceHub {
             PROCESS_KILL_TOPIC,
             PLUGIN_LOAD_TOPIC,
             PLUGIN_UNLOAD_TOPIC,
+            PLUGIN_RELOAD_TOPIC,
+            PLUGIN_AUTORELOAD_TOPIC,
             PLUGIN_REFRESH_TOPIC,
         ] {
             bus.subscribe(SERVICE_OWNER.to_string(), topic.to_string(), req_tx.clone());
@@ -274,6 +286,7 @@ impl ServiceHub {
                     is_python: p.is_python,
                     pid: p.pid,
                     topics: p.topics.lock().map(|t| t.clone()).unwrap_or_default(),
+                    reloading: plugin_manager.is_reloading(&p.path),
                 })
                 .collect(),
             autostart: plugin_manager
@@ -281,6 +294,7 @@ impl ServiceHub {
                 .iter()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect(),
+            auto_reload: plugin_manager.auto_reload(),
         };
         publish(&self.bus, PLUGIN_REGISTRY_TOPIC, &registry);
     }
@@ -348,6 +362,20 @@ impl ServiceHub {
                         }
                     }
                 }
+                PLUGIN_RELOAD_TOPIC => {
+                    if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
+                        tracing::info!(path = %path, requested_by = %ev.sender, "Service: plugin reload request");
+                        if let Err(e) = plugin_manager.request_reload(std::path::Path::new(path)) {
+                            tracing::error!(path = %path, error = %e, "Service: plugin reload failed");
+                        }
+                    }
+                }
+                PLUGIN_AUTORELOAD_TOPIC => {
+                    if let Some(enabled) = value.get("enabled").and_then(|v| v.as_bool()) {
+                        tracing::info!(enabled, requested_by = %ev.sender, "Service: auto reload toggle");
+                        plugin_manager.set_auto_reload(enabled);
+                    }
+                }
                 PLUGIN_REFRESH_TOPIC => {
                     tracing::info!(requested_by = %ev.sender, "Service: plugin folder refresh");
                     *available = available_plugins();
@@ -394,9 +422,10 @@ mod tests {
             available: Vec::new(),
             loaded: Vec::new(),
             autostart: Vec::new(),
+            auto_reload: true,
         })
         .unwrap();
-        for field in ["folder", "available", "loaded", "autostart"] {
+        for field in ["folder", "available", "loaded", "autostart", "auto_reload"] {
             assert!(registry.get(field).is_some(), "missing {field}");
         }
 

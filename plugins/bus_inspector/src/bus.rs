@@ -24,8 +24,8 @@ extern "C" fn on_bus_event(
     payload: *const u8,
     payload_len: usize,
 ) {
-    let Some(topic) = support::event_topic(topic) else { return };
-    let payload = support::event_payload(payload, payload_len);
+    let Some(topic) = (unsafe { support::event_topic(topic) }) else { return };
+    let payload = unsafe { support::event_payload(payload, payload_len) };
 
     if topic == kroner_plugin_api::ui_event_topic(ui::PANEL_ID) {
         handle_ui_event(&payload);
@@ -34,7 +34,7 @@ extern "C" fn on_bus_event(
         crate::mark_dirty();
     } else if topic != kroner_plugin_api::ui_event_topic(ui::PANEL_ID) {
         // Every other topic came through the wildcard subscription.
-        let sender = support::event_topic(sender).unwrap_or_default();
+        let sender = unsafe { support::event_topic(sender) }.unwrap_or_default();
         state::push_msg(sender, topic, String::from_utf8_lossy(&payload).into_owned());
         crate::mark_dirty();
     }

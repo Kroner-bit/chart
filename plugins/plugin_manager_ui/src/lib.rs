@@ -29,7 +29,9 @@ pub unsafe extern "C" fn plugin_init(api: *const HostApi) -> i32 {
     ui::render();
 
     support::render_loop(Duration::from_millis(250), || {
-        if DIRTY.swap(false, Ordering::Relaxed) {
+        // Re-render on state changes, and also while a "Reloaded" badge is
+        // showing so it disappears on time (3 s window).
+        if DIRTY.swap(false, Ordering::Relaxed) || state::badge_active() {
             ui::render();
         }
         true

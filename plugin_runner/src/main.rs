@@ -6,10 +6,17 @@
 //! host as [`RunnerMessage`]s. A crash or hang in the plugin therefore stops
 //! only this process, and every plugin gets its own real CPU and memory
 //! numbers in the Process Monitor.
+//!
+//! Permissions: the host sends the plugin's capabilities with the `Load`
+//! message. Every gated `HostApi` call is checked against them first and
+//! refused (with an EPERM log line) when the capability is missing; the
+//! plugin can query them with `HostApi::has_capability`. Deny by default:
+//! before `Load` the plugin has no capabilities at all.
 
 use libloading::Library;
 use kroner_plugin_api::{
-    decode_payload, encode_payload, HostApi, PluginInitFn, PluginShutdownFn, RunnerMessage, UiNode,
+    decode_payload, encode_payload, Capability, HostApi, PluginInitFn, PluginShutdownFn, RunnerMessage,
+    UiNode,
 };
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::io::{BufRead, BufReader, Write};
@@ -26,6 +33,39 @@ struct Subscription {
 
 static WRITER: OnceLock<Mutex<TcpStream>> = OnceLock::new();
 static SUBS: Mutex<Vec<Subscription>> = Mutex::new(Vec::new());
+/// Capabilities the host granted this plugin (sent with the `Load` message).
+/// Deny by default: empty before `Load`, and a capability not in the set
+/// makes every gated `HostApi` call fail with EPERM.
+static CAPABILITIES: Mutex<Vec<Capability>> = Mutex::new(Vec::new());
+/// This plugin's name (the stem of its DLL path), for the denial log lines.
+static PLUGIN_NAME: OnceLock<String> = OnceLock::new();
+
+/// True when the plugin holds `capability`; logs a denial (with the plugin
+/// name) when it does not.
+fn allowed(capability: Capability) -> bool {
+    if CAPABILITIES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&capability)
+    {
+        return true;
+    }
+    let name = PLUGIN_NAME.get().map(String::as_str).unwrap_or("?");
+    eprintln!(
+        "EPERM: plugin '{name}' lacks capability '{}' - call denied",
+        capability.as_str()
+    );
+    false
+}
+
+/// Runs `f` only when the plugin holds `capability`.
+fn guard<R>(capability: Capability, f: impl FnOnce() -> R) -> Option<R> {
+    if allowed(capability) {
+        Some(f())
+    } else {
+        None
+    }
+}
 
 fn send(msg: &RunnerMessage) {
     let Some(writer) = WRITER.get() else { return };
@@ -56,9 +96,11 @@ extern "C" fn c_publish(
     } else {
         unsafe { std::slice::from_raw_parts(payload, payload_len) }.to_vec()
     };
-    send(&RunnerMessage::Publish {
-        topic,
-        payload: encode_payload(&data),
+    guard(Capability::BusPublish, || {
+        send(&RunnerMessage::Publish {
+            topic,
+            payload: encode_payload(&data),
+        });
     });
 }
 
@@ -69,12 +111,14 @@ extern "C" fn c_subscribe(
     user_data: *mut c_void,
 ) {
     let Some(topic) = cstr(topic) else { return };
-    SUBS.lock().unwrap_or_else(|e| e.into_inner()).push(Subscription {
-        topic: topic.clone(),
-        callback,
-        user_data: user_data as usize,
+    guard(Capability::BusSubscribe, || {
+        SUBS.lock().unwrap_or_else(|e| e.into_inner()).push(Subscription {
+            topic: topic.clone(),
+            callback,
+            user_data: user_data as usize,
+        });
+        send(&RunnerMessage::Subscribe { topic });
     });
-    send(&RunnerMessage::Subscribe { topic });
 }
 
 extern "C" fn c_register_process(
@@ -84,11 +128,15 @@ extern "C" fn c_register_process(
     _parent_plugin: *const c_char,
 ) {
     let Some(name) = cstr(name) else { return };
-    send(&RunnerMessage::RegisterProcess { pid, name });
+    guard(Capability::ProcessSpawn, || {
+        send(&RunnerMessage::RegisterProcess { pid, name });
+    });
 }
 
 extern "C" fn c_unregister_process(_ctx: *mut c_void, pid: u32) {
-    send(&RunnerMessage::UnregisterProcess { pid });
+    guard(Capability::ProcessSpawn, || {
+        send(&RunnerMessage::UnregisterProcess { pid });
+    });
 }
 
 extern "C" fn c_open_webview_panel(
@@ -103,11 +151,13 @@ extern "C" fn c_open_webview_panel(
     else {
         return;
     };
-    send(&RunnerMessage::OpenWebview {
-        panel_id,
-        title,
-        url_or_html,
-        is_html,
+    guard(Capability::WebView, || {
+        send(&RunnerMessage::OpenWebview {
+            panel_id,
+            title,
+            url_or_html,
+            is_html,
+        });
     });
 }
 
@@ -121,18 +171,21 @@ extern "C" fn c_render_panel(
     else {
         return;
     };
-    match serde_json::from_str::<UiNode>(&json) {
-        Ok(root) => send(&RunnerMessage::RenderPanel {
-            panel_id,
-            title,
-            root,
-        }),
-        Err(e) => eprintln!("render_panel: invalid UI JSON for '{panel_id}': {e}"),
-    }
+    guard(Capability::WebView, || {
+        match serde_json::from_str::<UiNode>(&json) {
+            Ok(root) => send(&RunnerMessage::RenderPanel {
+                panel_id,
+                title,
+                root,
+            }),
+            Err(e) => eprintln!("render_panel: invalid UI JSON for '{panel_id}': {e}"),
+        }
+    });
 }
 
 extern "C" fn c_close_panel(_ctx: *mut c_void, panel_id: *const c_char) {
     let Some(panel_id) = cstr(panel_id) else { return };
+    // No capability needed: a plugin can only close its own panels.
     send(&RunnerMessage::ClosePanel { panel_id });
 }
 
@@ -145,11 +198,25 @@ extern "C" fn c_register_menu_item(
     let (Some(item_id), Some(label)) = (cstr(item_id), cstr(label)) else {
         return;
     };
-    send(&RunnerMessage::MenuItem {
-        item_id,
-        label,
-        panel_id: cstr(panel_id).unwrap_or_default(),
+    guard(Capability::MenuItem, || {
+        send(&RunnerMessage::MenuItem {
+            item_id,
+            label,
+            panel_id: cstr(panel_id).unwrap_or_default(),
+        });
     });
+}
+
+/// The plugin's view of its own permissions: asks about a capability by its
+/// string name (`"webview"`, `"bus.publish"`, ...).
+extern "C" fn c_has_capability(_ctx: *mut c_void, capability: *const c_char) -> bool {
+    let Some(capability) = cstr(capability).and_then(|s| Capability::from_name(&s)) else {
+        return false;
+    };
+    CAPABILITIES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&capability)
 }
 
 /// Calls every callback subscribed to `topic` (or to the `"*"` wildcard).
@@ -213,6 +280,7 @@ fn main() {
         render_panel: c_render_panel,
         close_panel: c_close_panel,
         register_menu_item: c_register_menu_item,
+        has_capability: c_has_capability,
     }));
 
     let mut lib: Option<Library> = None;
@@ -221,7 +289,16 @@ fn main() {
             continue;
         };
         match msg {
-            RunnerMessage::Load { path } => {
+            RunnerMessage::Load { path, capabilities } => {
+                // Remember what the host granted (deny by default: anything
+                // not in this list is refused from now on).
+                *CAPABILITIES.lock().unwrap_or_else(|e| e.into_inner()) = capabilities;
+                let name = std::path::Path::new(&path)
+                    .file_stem()
+                    .map(|n| n.to_string_lossy().into_owned());
+                if let Some(name) = name {
+                    let _ = PLUGIN_NAME.set(name);
+                }
                 let code = match unsafe { load_plugin(&path, api) } {
                     Ok((loaded, code)) => {
                         lib = Some(loaded);
@@ -260,7 +337,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kroner_plugin_api::Capability;
+    use std::io::Read;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     extern "C" fn counting_callback(_user_data: *mut c_void, _sender: *const c_char, _topic: *const c_char, _payload: *const u8, len: usize) {
         COUNT.fetch_add(1, Ordering::SeqCst);
@@ -289,5 +369,49 @@ mod tests {
         assert_eq!(LAST_LEN.load(Ordering::SeqCst), 5);
 
         SUBS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    #[test]
+    fn gated_calls_require_their_capability() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut peer = listener.accept().unwrap().0;
+        peer.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let _ = WRITER.set(Mutex::new(stream));
+
+        let id = CString::new("panel").unwrap();
+        let title = CString::new("Panel").unwrap();
+        let content = CString::new("about:blank").unwrap();
+        let call = || unsafe {
+            c_open_webview_panel(
+                std::ptr::null_mut(),
+                id.as_ptr(),
+                title.as_ptr(),
+                content.as_ptr(),
+                true,
+            )
+        };
+        let name_of = |s: &str| CString::new(s).unwrap();
+        let asks = |s: &str| c_has_capability(std::ptr::null_mut(), name_of(s).as_ptr());
+
+        // Deny by default: without the capability the call is refused and
+        // nothing is sent to the host.
+        CAPABILITIES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        call();
+        let mut buf = [0u8; 256];
+        assert!(peer.read(&mut buf).is_err(), "denied call must not send anything");
+        assert!(!asks("webview"));
+
+        // With the `webview` capability the message goes through...
+        *CAPABILITIES.lock().unwrap_or_else(|e| e.into_inner()) = vec![Capability::WebView];
+        call();
+        let len = peer.read(&mut buf).unwrap();
+        let line = String::from_utf8_lossy(&buf[..len]);
+        assert!(line.contains("\"open_webview\""), "unexpected message: {line}");
+        assert!(asks("webview"));
+
+        // ...and a capability the plugin does not hold is still denied.
+        CAPABILITIES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        assert!(!asks("webview"));
     }
 }

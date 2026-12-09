@@ -7,10 +7,17 @@ license = "MIT"
 [capabilities]
 bus_publish = []
 bus_subscribe = ["bus.snapshot", "ui.event.bus_graph_panel"]
-webview = false
+webview = true
+menu_item = true
+notification = false
 process_spawn = false
-filesystem = []
-network = []
+process_kill = false
+fs_read = []
+fs_write = []
+network_connect = []
+network_listen = []
+system_info = false
+clipboard = false
 
 [ui]
 default_workspace = "Bus"

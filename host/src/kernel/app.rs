@@ -185,11 +185,12 @@ impl HostApp {
             }
         }
 
-        // Plugins loaded this session, for the next start.
-        let paths = self.plugin_manager.autostart_paths();
-        if let Ok(json) = serde_json::to_string(&paths) {
+        // Plugins loaded this session (and their capabilities), for the
+        // next start.
+        let entries = self.plugin_manager.autostart_entries();
+        if let Ok(json) = serde_json::to_string(&entries) {
             if json != self.last_session_json {
-                session::save(&session::session_path(), &paths);
+                session::save(&session::session_path(), &entries);
                 self.last_session_json = json;
             }
         }
@@ -864,6 +865,10 @@ impl eframe::App for HostApp {
 
         self.drain_events(frame);
         for message in self.plugin_manager.poll() {
+            self.status_msg = message;
+        }
+        // Hot reload state machine: debounced file changes, builds, swaps.
+        for message in self.plugin_manager.poll_hot_reload() {
             self.status_msg = message;
         }
 

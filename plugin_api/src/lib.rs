@@ -2,6 +2,9 @@ use std::ffi::c_char;
 
 pub use serde_json;
 
+mod capability;
+pub use capability::{Capability, ALL_CAPABILITIES};
+
 /// C-ABI compatible host API passed to native Rust plugins on initialization.
 /// Each plugin receives its own instance: `host_ctx` identifies the plugin,
 /// so every panel, subscription and process it creates is attributed to it.
@@ -73,6 +76,15 @@ pub struct HostApi {
         label: *const c_char,
         panel_id: *const c_char,
     ),
+
+    /// Returns true when this plugin holds the capability named by
+    /// `capability` (the string form of a [`Capability`], e.g. `"webview"`).
+    /// The host denies every API call whose capability is missing, so plugins
+    /// can use this to degrade gracefully instead of failing.
+    pub has_capability: extern "C" fn(
+        ctx: *mut std::ffi::c_void,
+        capability: *const c_char,
+    ) -> bool,
 }
 
 /// Entry point signature that every native Rust plugin DLL/SO must export as `plugin_init`.
@@ -461,7 +473,7 @@ pub struct UiEvent {
 pub enum PythonIpcMessage {
     BusPublish {
         topic: String,
-        payload: serde_json::Value,
+            payload: serde_json::Value,
     },
     BusSubscribe {
         topic: String,
@@ -469,7 +481,7 @@ pub enum PythonIpcMessage {
     BusEvent {
         sender: String,
         topic: String,
-        payload: serde_json::Value,
+            payload: serde_json::Value,
     },
     RegisterProcess {
         pid: u32,
@@ -533,7 +545,14 @@ pub fn decode_payload(text: &str) -> Vec<u8> {
 pub enum RunnerMessage {
     // host -> runner
     /// Load the plugin DLL at `path` and call its `plugin_init`.
-    Load { path: String },
+    /// `capabilities` are the capabilities the host granted to this plugin
+    /// (parsed from its `plugin.toml`); a missing capability denies the
+    /// matching `HostApi` calls (deny by default).
+    Load {
+        path: String,
+        #[serde(default)]
+        capabilities: Vec<Capability>,
+    },
     /// A bus event on a topic this plugin subscribed to.
     BusEvent {
         sender: String,
@@ -761,6 +780,14 @@ pub mod support {
         with(|api| (api.close_panel)(api.host_ctx, id.as_ptr()));
     }
 
+    /// Returns true when this plugin holds `capability` (e.g. `"webview"`).
+    /// `false` before `init`, when the host gave a null pointer, or when the
+    /// host denied the capability.
+    pub fn has_capability(capability: &str) -> bool {
+        let Some(capability) = cstring(capability) else { return false };
+        with(|api| (api.has_capability)(api.host_ctx, capability.as_ptr())).unwrap_or(false)
+    }
+
     /// Decodes a bus payload as a [`UiEvent`] (the payload of
     /// `ui.event.<panel_id>` topics).
     pub fn decode_event(payload: &[u8]) -> Option<UiEvent> {
@@ -768,7 +795,11 @@ pub mod support {
     }
 
     /// Re-reads the topic/payload from a bus event callback's raw arguments.
-    pub fn event_topic(topic_ptr: *const c_char) -> Option<String> {
+    ///
+    /// # Safety
+    /// `topic_ptr` must be a valid NUL-terminated UTF-8 string the runner
+    /// handed to the callback (it stays valid for the callback's duration).
+    pub unsafe fn event_topic(topic_ptr: *const c_char) -> Option<String> {
         if topic_ptr.is_null() {
             return None;
         }
@@ -776,7 +807,11 @@ pub mod support {
     }
 
     /// Copies a bus event payload into an owned buffer.
-    pub fn event_payload(payload: *const u8, len: usize) -> Vec<u8> {
+    ///
+    /// # Safety
+    /// `payload` must point to `len` readable bytes the runner handed to the
+    /// callback (they stay valid for the callback's duration).
+    pub unsafe fn event_payload(payload: *const u8, len: usize) -> Vec<u8> {
         if payload.is_null() || len == 0 {
             return Vec::new();
         }

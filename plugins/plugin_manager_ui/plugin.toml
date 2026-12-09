@@ -5,12 +5,19 @@ author = "Chart Team"
 license = "MIT"
 
 [capabilities]
-bus_publish = ["plugin.load", "plugin.unload", "plugin.refresh"]
+bus_publish = ["plugin.load", "plugin.unload", "plugin.reload", "plugin.autoreload", "plugin.refresh"]
 bus_subscribe = ["plugin.registry", "host.status", "ui.event.plugin_manager_panel"]
-webview = false
+webview = true
+menu_item = true
+notification = false
 process_spawn = false
-filesystem = []
-network = []
+process_kill = false
+fs_read = []
+fs_write = []
+network_connect = []
+network_listen = []
+system_info = false
+clipboard = false
 
 [ui]
 default_workspace = "Plugins"

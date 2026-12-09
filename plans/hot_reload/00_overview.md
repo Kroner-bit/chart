@@ -34,65 +34,65 @@ ignore_paths = ["target", ".git"]
 ## Fogadási Kritériumok
 
 ### AC-1: File Watcher
-- [ ] `notify` crate-al file watcher
-- [ ] Debounce (alap 500ms)
-- [ ] Csak `watch_paths` alatt változás triggerel
-- [ ] `ignore_paths` kizárva
+- [x] `notify` crate-al file watcher
+- [x] Debounce (alap 500ms)
+- [x] Csak `watch_paths` alatt változás triggerel
+- [x] `ignore_paths` kizárva
 
 ### AC-2: Build Pipeline
-- [ ] Rust: `cargo build --release` (vagy config szerint) a plugin mappában
-- [ ] Python: syntax check (`python -m py_compile`)
-- [ ] Build hiba -> hibaüzenet logba + UI-ban, plugin nem unloadolódik (rollbacak)
+- [x] Rust: `cargo build --release` (vagy config szerint) a plugin mappában
+- [x] Python: syntax check (`python -m py_compile`)
+- [x] Build hiba -> hibaüzenet logba + UI-ban, plugin nem unloadolódik (rollbacak)
 
 ### AC-3: Reload Flow
-- [ ] Build sikeres -> `PluginManager::reload(path)` 
-- [ ] Unload (shutdown + kill) -> Load
-- [ ] Plugin panel tab megmarad (UID megmarad), tartalom frissül
-- [ ] "Reloaded" badge 3 mp-ig a plugin menüben
+- [x] Build sikeres -> `PluginManager::reload(path)` 
+- [x] Unload (shutdown + kill) -> Load
+- [x] Plugin panel tab megmarad (UID megmarad), tartalom frissül
+- [x] "Reloaded" badge 3 mp-ig a plugin menüben
 
 ### AC-4: UI Integráció
-- [ ] Plugin Manager panelben "Auto Reload" checkbox
-- [ ] "Reload" gomb manuális triggerhez
+- [x] Plugin Manager panelben "Auto Reload" checkbox
+- [x] "Reload" gomb manuális triggerhez
 - [ ] Build log ablak (opcionális, kattintásra)
 
 ### AC-5: Python Támogatás
-- [ ] Python plugin syntax check + restart
+- [x] Python plugin syntax check + restart
 - [ ] Python plugin state persistence (opcionális)
 
 ## Fogadási Kritériumok
 
 ### AC-1: File Watcher
-- [ ] `notify` crate file watcher működik
-- [ ] Debounce működik (500ms default)
-- [ ] `watch_paths` / `ignore_paths` config működik
+- [x] `notify` crate file watcher működik
+- [x] Debounce működik (500ms default)
+- [x] `watch_paths` / `ignore_paths` config működik
 
 ### AC-2: Build Pipeline
-- [ ] Rust build `cargo build` plugin mappában
-- [ ] Python syntax check
-- [ ] Build hiba -> rollback, hiba log/UI
+- [x] Rust build `cargo build` plugin mappában
+- [x] Python syntax check
+- [x] Build hiba -> rollback, hiba log/UI
 
 ### AC-3: Reload Flow
-- [ ] Unload -> Build -> Load automatizált
-- [ ] Panel tab megmarad, tartalom frissül
-- [ ] "Reloaded" badge 3mp
+- [x] Unload -> Build -> Load automatizált
+- [x] Panel tab megmarad, tartalom frissül
+- [x] "Reloaded" badge 3mp
 
 ### AC-4: UI
-- [ ] Plugin Manager: "Auto Reload" checkbox
-- [ ] "Reload" gomb manuális
+- [x] Plugin Manager: "Auto Reload" checkbox
+- [x] "Reload" gomb manuális
 
 ## Feladatok
 
-| ID | Feladat | Prioritás | Becslés |
-|----|---------|-----------|---------|
-| HR-1 | `notify` dependency + `FileWatcher` struct | P0 | 2h |
-| HR-2 | `PluginManager::reload_plugin(path)` implementáció | P0 | 3h |
-| HR-3 | `PluginManager::start_file_watcher()` + debounce | P0 | 2h |
-| HR-4 | Build pipeline (Rust + Python) | P0 | 3h |
-| HR-5 | UI: "Auto Reload" checkbox + "Reload" gomb | P1 | 2h |
-| HR-6 | Plugin panel "Reloaded" badge (3mp) | P1 | 1h |
-| HR-7 | Build log ablak (opcionális) | P2 | 2h |
-| HR-8 | Teszt: Rust plugin módosítás -> auto reload | P0 | 1h |
-| HR-9 | Teszt: Python plugin módosítás -> auto reload | P1 | 1h |
+| ID | Feladat | Prioritás | Becslés | Állapot |
+|----|---------|-----------|---------|---------|
+| HR-1 | `notify` dependency + `FileWatcher` struct | P0 | 2h | ✅ kész (`kernel/hot_reload.rs`) |
+| HR-2 | `PluginManager::reload_plugin(path)` implementáció | P0 | 3h | ✅ kész (`poll_hot_reload` állapotgép) |
+| HR-3 | `PluginManager::start_file_watcher()` + debounce | P0 | 2h | ✅ kész (`HotReloadManager::sync/take_ready`) |
+| HR-4 | Build pipeline (Rust + Python) | P0 | 3h | ✅ kész (`build_rust` / `check_python` + staging) |
+| HR-5 | UI: "Auto Reload" checkbox + "Reload" gomb | P1 | 2h | ✅ kész (`plugin_manager_ui` + `plugin.autoreload`/`plugin.reload` topicok) |
+| HR-6 | Plugin panel "Reloaded" badge (3mp) | P1 | 1h | ✅ kész (`host.status` = `Reloaded <név>`) |
+| HR-7 | Build log ablak (opcionális) | P2 | 2h | ⏭️ elhalasztva (opcionális) |
+| HR-8 | Teszt: Rust plugin módosítás -> auto reload | P0 | 1h | ✅ lefutott (cargo build --release + reload 10.6s) |
+| HR-9 | Teszt: Python plugin módosítás -> auto reload | P1 | 1h | ✅ lefutott (py_compile + reload 2.2s, rollback is) |
 
 **Összes becslés: ~13h**
 

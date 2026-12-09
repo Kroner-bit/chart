@@ -1,5 +1,11 @@
 # Permission System Terv
 
+> **Állapot: Phase 4 KÉSZ (2026-12-08).** Implementálva: `plugin_api/src/capability.rs`
+> (`Capability` + `HostApi::has_capability`), `host/src/kernel/permissions.rs`
+> (manifest parsing, kényszerítés), `plugin_runner/src/main.rs` (runner oldali
+> gate + `has_capability`), `session.rs`/`plugin_host.rs` (session mentés/betöltés).
+> A scope-szintű kényszerítés (topic/sandbox elérési út/host szűrés) a következő fázis.
+
 ## Cél
 Capability-alapú jogosultság rendszer a pluginokhoz. A host ellenőrzi minden `HostApi` hívás előtt, hogy a pluginnak van-e a szükséges capability.
 
@@ -93,23 +99,23 @@ pub struct HostApi {
 ## Fogadási Kritériumok
 
 ### AC-1: Capability ellenőrzés
-- [ ] `HostApi::has_capability` implementálva
-- [ ] Minden `HostApi` metódus belsőleg ellenőrzi a szükséges capability-t
-- [ ] Nincs capability -> `EPERM` (-1) hiba, hibaüzenet logolva
+- [x] `HostApi::has_capability` implementálva
+- [x] Minden `HostApi` metódus belsőleg ellenőrzi a szükséges capability-t
+- [x] Nincs capability -> `EPERM` hiba, hibaüzenet logolva (plugin névvel)
 
 ### AC-2: Manifest támogatás
-- [ ] `plugin.toml` `[capabilities]` szekció parsolt
-- [ ] Plugin betöltéskor capability-k betöltése `LoadedPlugin`-be
-- [ ] Alapértelmezett: nincsenek capability-k (minimum jogok)
+- [x] `plugin.toml` `[capabilities]` szekció parsolt (`host/src/kernel/permissions.rs`)
+- [x] Plugin betöltéskor capability-k betöltése `LoadedPlugin`-be
+- [x] Alapértelmezett: nincsenek capability-k (minimum jogok)
 
 ### AC-3: Plugin sessionben capability-k mentése
-- [ ] `plugins.session.json` kiterjesztve capability-kkal
-- [ ] Autostart esetén capability-k visszaállítása
+- [x] `plugins.session.json` kiterjesztve capability-kkal
+- [x] Autostart esetén capability-k visszaállítása
 
 ### AC-4: Tesztelés
-- [ ] Nincs capability -> `open_webview_panel` -> `EPERM`
-- [ ] `webview` capability -> `open_webview_panel` működik
-- [ ] `bus_publish` capability nélkül -> `bus.publish` -> `EPERM`
+- [x] Nincs capability -> `open_webview_panel` -> `EPERM`
+- [x] `webview` capability -> `open_webview_panel` működik
+- [x] `bus_publish` capability nélkül -> `bus.publish` -> `EPERM`
 
 ## Feladatok
 
