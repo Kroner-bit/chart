@@ -1,0 +1,38 @@
+[book]
+title = "chart — Modular Rust Host dokumentáció"
+authors = ["chart contributors"]
+description = "Mikrokerneles asztali munkakeretrendszer: dockolható egui UI, üzenetbusz, folyamat-izolált Rust és Python pluginek."
+src = "src"
+language = "hu"
+
+[build]
+build-dir = "book"
+create-missing = true
+use-default-preprocessors = true
+
+[rust]
+edition = "2021"
+
+[output.html]
+default-theme = "dark"
+preferred-dark-theme = "ayu"
+smart-punctuation = true
+mathjax-support = true
+git-repository-url = "https://github.com/Kroner-bit/chart"
+edit-url-template = "https://github.com/Kroner-bit/chart/edit/main/docs/{path}"
+site-url = "/chart/"
+cname = ""
+additional-css = ["theme/custom.css"]
+# mdbook-pdf workaround: newer Chrome versions race window.print() on
+# print.html (see docs/src/pdf-print-guard.js and HollowMan6/mdbook-pdf#78).
+additional-js = ["src/pdf-print-guard.js"]
+# --- Optional backends (enable explicitly in CI / local builds) ---
+# PDF: mdbook-pdf (headless Chrome). `optional = true` miatt a hiányzó
+# backend csak figyelmeztetést ad, nem hibát.
+[output.pdf]
+optional = true
+
+# Broken-link checker (mdbook-linkcheck) - a CI a lychee-t használja,
+# ez a backend lokálisan hasznos.
+# [output.linkcheck]
+# optional = true

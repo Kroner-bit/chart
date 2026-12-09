@@ -1,0 +1,15 @@
+{
+    "plugin_name": "my_plugin",
+    "plugin_version": "0.1.0",
+    "description": "My chart plugin",
+    "author": "Your Name",
+    "license": "MIT",
+    "plugin_type": ["rust", "python"],
+    "default_panel_title": "My Plugin",
+    "panel_id": "my_plugin_panel",
+    "topics_publish": "demo.topic",
+    "topics_subscribe": "demo.topic",
+    "webview": "n",
+    "menu_item": "n",
+    "process_spawn": "n"
+}

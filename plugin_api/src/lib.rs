@@ -5,6 +5,14 @@ pub use serde_json;
 mod capability;
 pub use capability::{Capability, ALL_CAPABILITIES};
 
+/// OpenAPI 3.0 schema generation for the plugin wire types
+/// (Swagger UI at `/docs/api` in the host). Optional: enabled by the
+/// `openapi` cargo feature, which the host turns on.
+#[cfg(feature = "openapi")]
+pub mod openapi;
+#[cfg(feature = "openapi")]
+pub use openapi::{openapi_json, ApiDoc};
+
 /// C-ABI compatible host API passed to native Rust plugins on initialization.
 /// Each plugin receives its own instance: `host_ctx` identifies the plugin,
 /// so every panel, subscription and process it creates is attributed to it.
@@ -106,6 +114,7 @@ pub const MENU_TOPIC: &str = "ui.menu";
 
 /// A menu entry a plugin adds to the host's Window menu.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct MenuItem {
     pub item_id: String,
     pub label: String,
@@ -116,6 +125,7 @@ pub struct MenuItem {
 
 /// Click on a plugin menu entry, published on [`MENU_TOPIC`].
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct MenuEvent {
     pub owner: String,
     pub item_id: String,
@@ -127,6 +137,7 @@ pub fn ui_event_topic(panel_id: &str) -> String {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum TextStyle {
     #[default]
@@ -138,6 +149,7 @@ pub enum TextStyle {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Tone {
     #[default]
@@ -149,6 +161,7 @@ pub enum Tone {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ButtonVariant {
     Primary,
@@ -162,6 +175,7 @@ pub enum ButtonVariant {
 /// uses for its own panels, so every window in the app looks consistent.
 /// Interactive nodes carry an `id`; interactions are reported as [`UiEvent`]s.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiNode {
     /// Children stacked vertically.
@@ -278,6 +292,7 @@ pub enum UiNode {
 
 /// One action button inside a [`RichRow`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RichAction {
     /// Widget id of the emitted `click` event.
     pub id: String,
@@ -288,6 +303,7 @@ pub struct RichAction {
 
 /// One row of a [`UiNode::RichTable`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RichRow {
     /// Plain text cells, one per column.
     pub cells: Vec<String>,
@@ -302,6 +318,7 @@ pub struct RichRow {
 
 /// One colour-classified line of a [`UiNode::LogView`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct LogLine {
     pub text: String,
     #[serde(default)]
@@ -310,6 +327,7 @@ pub struct LogLine {
 
 /// One traffic edge of a [`UiNode::BusGraph`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct BusEdge {
     pub sender: String,
     pub topic: String,
@@ -454,12 +472,14 @@ impl BusEdge {
 /// User interaction with a plugin panel, published as JSON on
 /// [`ui_event_topic`]`(panel_id)`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct UiEvent {
     pub panel_id: String,
     pub widget_id: String,
     /// `click`, `change`, `submit`, `toggle` or `select`.
     pub kind: String,
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = Object))]
     pub value: serde_json::Value,
 }
 
@@ -469,11 +489,13 @@ pub struct UiEvent {
 
 /// JSON-RPC / stdin-stdout message format for standalone Python plugins.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PythonIpcMessage {
     BusPublish {
         topic: String,
-            payload: serde_json::Value,
+        #[cfg_attr(feature = "openapi", schema(value_type = Object))]
+        payload: serde_json::Value,
     },
     BusSubscribe {
         topic: String,
@@ -481,7 +503,8 @@ pub enum PythonIpcMessage {
     BusEvent {
         sender: String,
         topic: String,
-            payload: serde_json::Value,
+        #[cfg_attr(feature = "openapi", schema(value_type = Object))]
+        payload: serde_json::Value,
     },
     RegisterProcess {
         pid: u32,
@@ -541,6 +564,7 @@ pub fn decode_payload(text: &str) -> Vec<u8> {
 /// never shares a process with the host: the runner loads the DLL and
 /// forwards its C API calls as these messages.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RunnerMessage {
     // host -> runner

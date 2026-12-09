@@ -1,0 +1,55 @@
+/* chart brand theme — mdBook custom CSS */
+
+:root {
+  --brand-accent: #f5a623;
+  --brand-dark: #1b1f27;
+}
+
+/* Content width: wide tables (topic matrices, protocol tables) need room */
+.content {
+  max-width: 900px;
+}
+
+/* Headings */
+.content h1,
+.content h2,
+.content h3 {
+  font-weight: 600;
+}
+
+.content h1 {
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--sidebar-bg);
+}
+
+/* Tables: compact, readable */
+.content table {
+  font-size: 0.88em;
+}
+
+.content th,
+.content td {
+  padding: 0.4em 0.7em;
+}
+
+/* Code blocks: slightly tighter line height */
+.content pre {
+  line-height: 1.45;
+}
+
+/* Sidebar title */
+.sidebar .book-title {
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+/* Mermaid-ish diagrams rendered as plain code keep a light background
+   in both themes for legibility */
+.content pre code.language-mermaid {
+  background: transparent;
+}
+
+/* Badges inside inline code (topic names like `bus.publish`) */
+.content code:not(.hljs) {
+  padding: 0.1em 0.35em;
+}

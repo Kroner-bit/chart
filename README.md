@@ -2,7 +2,9 @@
 
 # chart — Modular Rust Host
 
-> Részletes, diagramokkal ellátott rendszer-, üzemeltetési és plugin-fejlesztői dokumentáció: **[DOCUMENTATION.md](DOCUMENTATION.md)**
+> Részletes, diagramokkal ellátott rendszer-, üzemeltetési és plugin-fejlesztői dokumentáció: **[DOCUMENTATION.md](DOCUMENTATION.md)**,
+> és mdBook formátumban a **[docs/](docs/)** mappában (`mdbook build docs`,
+> CI-ben GitHub Pages + PDF export).
 
 Egy moduláris, plugin-alapú Rust alkalmazás. A fő program (`host`) egy egui/eframe
 ablak dockolt panelekkel, amelybe különálló modulok (pluginek) tölthetők be:

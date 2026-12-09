@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-kroner_plugin_api = { version = "1.1.0", path = "../plugin_api" }
+kroner_plugin_api = { version = "1.1.0", path = "../plugin_api", features = ["openapi"] }
 kroner_ui_kit = { version = "1.1.0", path = "../ui_kit" }
 # AccessKit (UIA/screen-reader integration) is deliberately DISABLED:
 # its OS-level focus notifications can block the main thread for seconds

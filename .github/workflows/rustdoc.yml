@@ -1,0 +1,67 @@
+name: Rustdoc
+
+# `cargo doc` a workspace-hez: a docs.rs a közzétett (crates.io) crate-eket
+# magától rendeli; ez a workflow a feltöltött dokumentációt Pages-re teszi
+# előzetes/függőben lévő crate-ekhez is.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "plugin_api/**"
+      - "ui_kit/**"
+      - "host/**"
+      - "plugin_runner/**"
+      - "plugins/**"
+      - "examples/**"
+      - "Cargo.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "rustdoc-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  doc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-docs
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build docs (no fail-on-warnings initially)
+        run: cargo doc --workspace --no-deps --document-private-items
+
+      - name: Inject redirect page
+        run: |
+          cat > target/doc/index.html <<'EOF'
+          <!DOCTYPE html>
+          <html><head><meta http-equiv="refresh" content="0;url=kroner_plugin_api/"><title>chart docs</title></head>
+          <body>Redirecting to <a href="kroner_plugin_api/">kroner_plugin_api</a>…</body></html>
+          EOF
+
+      - name: Upload docs artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: target/doc
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: doc
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages-rustdoc
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy rustdoc to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

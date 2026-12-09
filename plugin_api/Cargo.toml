@@ -17,3 +17,12 @@ include = ["src/**/*", "README.md", "CHANGELOG.md", "LICENSE*"]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 base64 = "0.22"
+# OpenAPI generation (Swagger). Optional: only the host enables it, plugin
+# builds stay dependency-light.
+utoipa = { version = "4", optional = true }
+
+[features]
+# Generates an OpenAPI 3.0 schema for the wire types (`ToSchema` derives and
+# the `ApiDoc` / `openapi_json()` helpers). Enabled by the host so it can
+# serve Swagger UI at /docs/api.
+openapi = ["dep:utoipa"]

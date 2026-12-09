@@ -1,0 +1,64 @@
+# {{cookiecutter.description}}
+#
+# Generálva a chart cookiecutter sablonból (python típus).
+# Protokoll: egy sor = egy JSON objektum a stdout-on (flush!), a
+# feliratkozott topicok eseményei JSON sorokként érkeznek a stdin-en.
+
+import json
+import sys
+import threading
+import time
+
+PANEL_ID = "{{cookiecutter.panel_id}}"
+EVENT_TOPIC = f"ui.event.{PANEL_ID}"
+PUBLISH_TOPIC = "{{cookiecutter.topics_publish}}"
+
+
+def send(msg: dict):
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+
+
+def render(status_text: str):
+    send({
+        "type": "ui_render",
+        "panel_id": PANEL_ID,
+        "title": "{{cookiecutter.default_panel_title}}",
+        "root": {
+            "type": "column",
+            "children": [
+                {"type": "heading", "text": "{{cookiecutter.default_panel_title}}"},
+                {"type": "label", "text": status_text},
+                {"type": "button", "id": "go_btn", "text": "Mehet", "variant": "primary"},
+            ],
+        },
+    })
+
+
+def listen():
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        ev = json.loads(line)
+        if ev.get("type") != "bus_event":
+            continue
+        payload = ev.get("payload", {})
+        if ev.get("topic") == EVENT_TOPIC:
+            if payload.get("widget_id") == "go_btn" and payload.get("kind") == "click":
+                send({"type": "bus_publish", "topic": PUBLISH_TOPIC, "payload": {"clicked": True}})
+        else:
+            render(f"Utolsó üzenet: {ev.get('sender')} -> {json.dumps(payload)[:80]}")
+
+
+def main():
+    send({"type": "bus_subscribe", "topic": PUBLISH_TOPIC})
+    send({"type": "bus_subscribe", "topic": EVENT_TOPIC})
+    render("Elindult")
+    threading.Thread(target=listen, daemon=True).start()
+    while True:
+        time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()

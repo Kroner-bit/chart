@@ -1,0 +1,169 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/Kroner-bit/chart/main/docs/plugin.toml.schema.json",
+  "title": "chart plugin manifest (plugin.toml)",
+  "description": "A chart host plugin manifest fájl sémája. A manifest a plugin fájl mellett található: `<név>.plugin.toml` vagy `<név>/plugin.toml`.",
+  "type": "object",
+  "required": ["name", "version"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "A plugin egyedi neve. Ez a neve a busz-owner-ként, a Processes panelben és a session fájlban.",
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "version": {
+      "type": "string",
+      "description": "Szemantikus verzió (SemVer).",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?$"
+    },
+    "description": {
+      "type": "string",
+      "description": "Rövid, egy soros leírás."
+    },
+    "author": {
+      "type": "string"
+    },
+    "license": {
+      "type": "string",
+      "description": "SPDX licencazonosító, pl. `MIT` vagy `MIT OR Apache-2.0`."
+    },
+    "capabilities": {
+      "type": "object",
+      "description": "A plugin által kért jogosultságok. Alapértelmezés: minden hiányzik = minden megvédett hívás megtagadva (deny by default).",
+      "$ref": "#/definitions/capabilities"
+    },
+    "ui": {
+      "type": "object",
+      "description": "UI-helyzet megadása: melyik munkaterületre és panelre kerüljön a plugin.",
+      "properties": {
+        "default_workspace": {
+          "type": "string",
+          "description": "Munkaterület neve, pl. `Overview`, `Plugins`, `Bus`, `Logs`."
+        },
+        "default_panel": {
+          "type": "string",
+          "description": "Panel alapcím."
+        }
+      }
+    },
+    "dependencies": {
+      "type": "object",
+      "description": "Manifest-függőségek. Jelenleg a `plugin_api` protokoll verziója.",
+      "properties": {
+        "plugin_api": {
+          "type": "string",
+          "description": "Elvárt `plugin_api` protokoll verzió, pl. `1.1`."
+        }
+      }
+    },
+    "hot_reload": {
+      "type": "object",
+      "description": "Hot Reload beállítások. Hiányzó section esetén is bekapcsolva.",
+      "$ref": "#/definitions/hotReload"
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "capabilities": {
+      "type": "object",
+      "properties": {
+        "bus_publish": {
+          "$ref": "#/definitions/topicList",
+          "description": "Engedélyezett publish-topicok listája. `[\"*\"]` = minden topic."
+        },
+        "bus_subscribe": {
+          "$ref": "#/definitions/topicList",
+          "description": "Engedélyezett subscribe-topicok listája."
+        },
+        "webview": {
+          "type": "boolean",
+          "description": "WebView2 panel nyitás (`open_webview_panel`) és natív panel render (`render_panel`)."
+        },
+        "menu_item": {
+          "type": "boolean",
+          "description": "Bejegyzés a Window menü Plugin menu szakaszába (`register_menu_item`)."
+        },
+        "notification": {
+          "type": "boolean",
+          "description": "(Foglalt: későbbi toast API)"
+        },
+        "process_spawn": {
+          "type": "boolean",
+          "description": "Saját alfolyamat regisztrálása (`register_process` / `unregister_process`)."
+        },
+        "process_kill": {
+          "type": "boolean",
+          "description": "(Foglalt: későbbi kill API)"
+        },
+        "fs_read": {
+          "$ref": "#/definitions/topicList",
+          "description": "(Foglalt: későbbi fájl API — sandbox gyökerek listája)"
+        },
+        "fs_write": {
+          "$ref": "#/definitions/topicList",
+          "description": "(Foglalt: későbbi fájl API — sandbox gyökerek listája)"
+        },
+        "network_connect": {
+          "$ref": "#/definitions/topicList",
+          "description": "(Foglalt: későbbi hálózati API)"
+        },
+        "network_listen": {
+          "$ref": "#/definitions/topicList",
+          "description": "(Foglalt: későbbi hálózati API)"
+        },
+        "system_info": {
+          "type": "boolean",
+          "description": "(Foglalt: későbbi rendszerinfo API)"
+        },
+        "clipboard": {
+          "type": "boolean",
+          "description": "(Foglalt: későbbi clipboard API)"
+        }
+      }
+    },
+    "topicList": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "hotReload": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "debounce_ms": {
+          "type": "integer",
+          "minimum": 50,
+          "default": 500
+        },
+        "cargo_args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra argumentumok a `cargo build` híváshoz (Rust pluginoknál), pl. `[\"--release\"]`."
+        },
+        "watch_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "A crate (Rust), ill. a script mappája (Python) RELATÍV útvonalai. Üres = alapértelmezett: Rust `.rs` és `.toml` fájlok, Python a saját `.py` fájl."
+        },
+        "ignore_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": ["target", ".git"],
+          "description": "Relatív path-komponensek a watch gyökérhez, amelyeket figyelmen kívül hagyunk."
+        }
+      }
+    }
+  }
+}

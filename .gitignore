@@ -6,6 +6,10 @@
 logs/
 *.log
 
+# mdBook build output
+docs/book/
+docs/book-pdf/
+
 # Editors and OS files
 .vscode/
 .idea/

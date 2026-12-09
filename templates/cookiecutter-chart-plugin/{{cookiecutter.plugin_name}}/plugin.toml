@@ -1,0 +1,34 @@
+name = "{{cookiecutter.plugin_name}}"
+version = "{{cookiecutter.plugin_version}}"
+description = "{{cookiecutter.description}}"
+author = "{{cookiecutter.author}}"
+license = "{{cookiecutter.license}}"
+
+[capabilities]
+bus_publish = ["{{cookiecutter.topics_publish}}"]
+bus_subscribe = ["{{cookiecutter.topics_subscribe}}", "ui.event.{{cookiecutter.panel_id}}"]
+webview = {{ 'true' if cookiecutter.webview | lower == 'y' else 'false' }}
+menu_item = {{ 'true' if cookiecutter.menu_item | lower == 'y' else 'false' }}
+notification = false
+process_spawn = {{ 'true' if cookiecutter.process_spawn | lower == 'y' else 'false' }}
+process_kill = false
+fs_read = []
+fs_write = []
+network_connect = []
+network_listen = []
+system_info = false
+clipboard = false
+
+[ui]
+default_panel = "{{cookiecutter.default_panel_title}}"
+
+[dependencies]
+plugin_api = "1.1"
+
+[hot_reload]
+enabled = true
+debounce_ms = 500
+ignore_paths = ["target", ".git"]
+{% if cookiecutter.plugin_type == "rust" %}
+cargo_args = ["--release"]
+{% endif %}

@@ -1,6 +1,7 @@
 //! Kernel modulok - Host magja
 pub mod app;
 pub mod dock;
+pub mod docs_server;
 pub mod plugin_host;
 pub mod bus;
 pub mod hot_reload;

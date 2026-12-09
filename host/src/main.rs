@@ -32,6 +32,9 @@ fn main() -> eframe::Result<()> {
     tracing::info!(cwd = ?std::env::current_dir(), "Working directory");
     tracing::info!(log_file = %logging.log_path.display(), "Writing detailed logs here (RUST_LOG env var overrides verbosity, e.g. RUST_LOG=trace)");
 
+    // Swagger UI for the plugin API docs (http://127.0.0.1:7741/docs/api).
+    kernel::docs_server::spawn();
+
     let log_rx = logging.ui_rx.clone();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
