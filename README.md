@@ -215,3 +215,10 @@ publik√°l√°s√°val √∫jra megnyithat√≥.
 
 A rendszer teljesen felhaszn√°l√°s-f√ºggetlen: nincs be√©p√≠tett domain-logika,
 csak busz, panelkezel√©s √©s folyamatmonitoroz√°s.
+
+## Licenc
+
+A projekt kettıs licenc alatt Èrhetı el: **MIT** vagy **Apache-2.0**
+(tetszÈs szerint v·laszthatÛ) ó l·sd `LICENSE-MIT` Ès `LICENSE-APACHE`.
+A kˆzzÈtett SDK crate-ek (`kroner_plugin_api`, `kroner_ui_kit`,
+`kroner_plugin_runner`) ugyanezt a du·l licencet haszn·lj·k.
